@@ -71,6 +71,99 @@ LIMITATIONS = {
 }
 
 
+# Earlier exports retain their original scope and metric definitions.
+INTEGRITY_REVISION = "2026-12-12-benchmark-integrity"
+INTEGRITY_LIMITATIONS = {
+    "01": "Both kernels bind the same resources and issue the same dependencies. The write kernel also creates real memory hazards, so the difference includes their cost.",
+    "05": "The offset wraps modulo the element count. Grid-stride scheduling and repeated dispatch dependencies also affect timing.",
+    "06": "Each layout updates the same fields. A one-ULP mass check rejects unchanged seeds. Physical transaction counts require separate evidence.",
+    "07": "The mass check allows one ULP. Blocking changes layout and address calculations together.",
+    "08": "GB/s counts useful payload. The fractions below describe record layout only. They cannot establish achieved memory bandwidth or transaction efficiency.",
+    "09": "A one-ULP check verifies the time-step update. Padding and field organization vary together.",
+    "10": "Binary16 encoding rounds ties to even. The format-specific oracle checks implementation correctness. The common FP32 reference quantifies representation error. Arithmetic remains FP32.",
+    "11": "Only source stride changes. Output stays contiguous and useful bytes stay fixed. A larger source span can change cache behavior as well as coalescing.",
+    "23": "Each global atomic adds eight estimated request bytes. Skew and shared aggregation can change contention. These estimates exclude shared operations and cache behavior.",
+    "24": "Atomic append is unordered. The staged path preserves input order. For N inputs, V survivors and B blocks, estimated requests are 16V and 4(N+4V+4B+1) bytes respectively, with eight bytes per global atomic.",
+    "25": "Each entity requests eight input bytes, an eight-byte counter update and a four-byte list write. GPU timing excludes CPU sorting.",
+    "26": "Signed bandwidth change is 100 Ãƒâ€” (offset rate / aligned rate Ã¢Ë†â€™ 1). The sign indicates the direction of change. No transaction counters were collected.",
+    "28": "Matched inputs change each iteration, catching stale output across chains. Within one chain the writes repeat, so the final value cannot prove every dispatch ran. GPU time sums upload, dispatch and readback where applicable. Host preparation may perturb caches. Six buffers remain live and two or four are active.",
+    "35": "Compare each shared-memory setting with the low setting at the same placement. Staging transfers are outside GPU time. Heap and type indices describe allocations. Occupancy, spills and physical residency were not measured.",
+    "38": "The two strategies share ordered input records and validate the same visible ID set. The test stops at visibility and bin counting, before downstream rendering.",
+    "39": "Whole-tile translations preserve overlap totals and candidate counts within each strategy. Placement can still affect locality and contention. Different strategies examine different sets of candidates.",
+    "40": "Both schedulers use the same ordered task costs. Persistent workers claim workgroup-sized chunks and synchronize before reusing a claim. Estimated request bytes count eight per global atomic.",
+    "44": "The bucket reset uses an invalid ID distinct from invisible output. Useful GB/s counts eight bytes per record. Estimated requests additionally model intermediate accesses. The workload excludes full compaction and indirect execution.",
+    "46": "All variants use a common permutation of starting IDs and request 64 loads. C chains issue C initial loads and 64 Ã¢Ë†â€™ C dependent loads. Aggregate time per request also reflects cache behavior, scheduling and occupancy.",
+    "47": "Allocation padding is separate from the six live payloads. Priming or a 64 MiB sweep precedes a common output reset outside timing. Both steps can affect cache state. Input residency remains unverified.",
+    "48": "The comparison covers exact R32_UINT fetches at the tested shapes. Requested bytes exclude physical layout and cache effects.",
+}
+
+INTEGRITY_FIELDS = {
+    "atomic_rmw_model_bytes", "inter_dispatch_dependencies", "requested_offset", "fixed_offset",
+    "destination_stride", "stride", "placement", "input_epoch", "repeat_contract",
+    "smem_bytes_per_workgroup", "transfer_copies_in_gpu_timing", "scene_pairing",
+    "bucket_reset_value", "walk_total_loads", "initial_loads_per_invocation", "dependent_loads_per_invocation",
+}
+
+
+def _row_notes(row: dict[str, Any]) -> dict[str, str]:
+    return dict(item.split("=", 1) for item in row.get("notes", "").split(";") if "=" in item)
+
+
+def _measurement_details(number: str, focus: list[dict[str, Any]]) -> list[str]:
+    """Summarize additional controls at the same size as the main table."""
+    details = []
+    by_variant = defaultdict(list)
+    for row in focus:
+        by_variant[row["variant"]].append(row)
+    if number == "08":
+        for variant, samples in sorted(by_variant.items()):
+            fields = _row_notes(samples[0])
+            logical = int(fields["logical_bytes_per_particle"])
+            stride = int(fields["storage_bytes_per_particle"])
+            details.append(f"- {variant} uses {logical} of {stride} record bytes ({logical / stride:.2%}).")
+    elif number == "10":
+        for variant, samples in sorted(by_variant.items()):
+            errors = [_row_notes(row) for row in samples]
+            peak = max(float(notes["max_abs_error_vs_fp32"]) for notes in errors)
+            rms = statistics.median(float(notes["rms_error_vs_fp32"]) for notes in errors)
+            details.append(f"- {variant} had maximum absolute error {peak:.6f} and median RMS error {rms:.6f} versus FP32.")
+    elif number == "28":
+        times = defaultdict(list)
+        for row in focus:
+            times[row["dispatch_count"], _row_notes(row)["placement"]].append(row["gpu_ms"])
+        for count in sorted({row["dispatch_count"] for row in focus}):
+            staged = statistics.median(times[count, "device_local_staged"])
+            direct = statistics.median(times[count, "host_visible_direct"])
+            details.append(f"- At K={count} the staged/direct median GPU time ratio was {staged / direct:.3f}.")
+    elif number in {"38", "39", "40"}:
+        controls = {"38": ("input_digest", "visible_ids_digest", "expected_visible_count"),
+                    "39": ("observed_total_overlaps", "candidate_tile_tests"),
+                    "40": ("input_digest", "total_task_iterations")}[number]
+        groups = defaultdict(set)
+        members = defaultdict(set)
+        member_field, expected = {
+            "38": ("culling_mode", {"frustum_direct", "clustered_culling"}),
+            "39": ("distribution", {"uniform_lights", "center_clustered"}),
+            "40": ("scheduling_mode", {"static_partitioned", "persistent_queue"}),
+        }[number]
+        for row in focus:
+            notes = _row_notes(row)
+            key = notes["assignment_mode" if number == "39" else "distribution"]
+            groups[key].add(tuple(notes[field] for field in controls))
+            members[key].add(notes[member_field])
+        for name, values in sorted(groups.items()):
+            if members[name] != expected or len(values) != 1:
+                raise ValueError(f"{number} has inconsistent paired controls for {name}")
+            fields = ", ".join(f"{key}={value}" for key, value in zip(controls, next(iter(values))))
+            details.append(f"- {name} matched on `{fields}`.")
+    elif number == "44":
+        for variant, samples in sorted(by_variant.items()):
+            rate = statistics.median(int(_row_notes(row)["estimated_global_total_bytes"]) / (row["gpu_ms"] * 1e6)
+                                     for row in samples)
+            details.append(f"- {variant} had a median estimated request rate of {rate:.3f} GB/s.")
+    return ["", *details] if details else []
+
+
 def _reject_nonfinite(token: str) -> None:
     raise ValueError(f"Non-finite JSON number: {token}")
 
@@ -198,6 +291,9 @@ def render_report(config: ExperimentWorkflowConfig) -> str:
     validate_export(payload, config.id)
     rows = payload["rows"]
     metadata = payload["metadata"]
+    number = config.id.split("_", 1)[0]
+    integrity_run = metadata.get("measurement_revision") == INTEGRITY_REVISION
+    limitations = INTEGRITY_LIMITATIONS if integrity_run and number in INTEGRITY_LIMITATIONS else LIMITATIONS
     common, focus_rows = select_focus_rows(rows)
     grouped: dict[tuple[str, int, int], list[dict[str, Any]]] = defaultdict(list)
     for row in focus_rows:
@@ -223,7 +319,7 @@ def render_report(config: ExperimentWorkflowConfig) -> str:
     for row in rows:
         for item in str(row.get("notes", "")).split(";"):
             key, separator, value = item.partition("=")
-            if separator and any(token in key for token in (
+            if separator and ((integrity_run and key in INTEGRITY_FIELDS) or any(token in key for token in (
                 "budget", "scratch", "revision", "seed", "gbps_basis", "gbps_mode", "traffic_model",
                 "gpu_time_scope", "throughput_basis", "validation_mode", "output_contract", "payload_bytes_per_element",
                 "memory_type", "heap", "property_flags", "memory_flags", "payload", "span_bytes",
@@ -232,7 +328,7 @@ def render_report(config: ExperimentWorkflowConfig) -> str:
                 "estimated_request_bytes", "grid_width", "grid_height", "eviction_buffer_bytes",
                 "oracle", "output_preparation", "warm_residency_setup", "readback_scope",
                 "estimated_traffic_formula", "visible_count",
-            )):
+            ))):
                 note_controls[key].add(value)
     if note_controls:
         lines.extend(["", "Exported configuration and metric definitions (all distinct values):", "",
@@ -245,14 +341,17 @@ def render_report(config: ExperimentWorkflowConfig) -> str:
         lines.append(f"All cases share the reported **problem_size={focus_rows[0]['problem_size']}**, the largest size common to every variant and dispatch-count case.")
     else:
         lines.append("**No common problem size exists. Each variant/dispatch-count case uses its own largest size; rows are not size-matched comparisons.**")
+    rate_label = "useful GB/s" if integrity_run and number in {"08", "11", "28", "44"} else "GB/s"
     lines.extend(["", "Dispatch counts remain separate because averaging different repetition counts would mix different GPU work.", "",
-                  "| Variant | Dispatches | Problem size | Samples | Median GPU ms | Median elements/s | Median GB/s |",
+                  f"| Variant | Dispatches | Problem size | Samples | Median GPU ms | Median elements/s | Median {rate_label} |",
                   "|---|---:|---:|---:|---:|---:|---:|"])
     for (variant, dispatches, size), samples in sorted(grouped.items()):
         medians = [statistics.median(row[field] for row in samples) for field in ("gpu_ms", "throughput", "gbps")]
         lines.append(f"| {_cell(variant)} | {dispatches} | {size} | {len(samples)} | "
                      f"{medians[0]:.6f} | {medians[1]:.3f} | {medians[2]:.6f} |")
 
+    if integrity_run and common:
+        lines.extend(_measurement_details(number, focus_rows))
     lines.extend(["", "## Artifacts", "", f"- Current raw data: {_link(config.output_path, config.experiment_root)}."])
     archives = matching_archives(payload, config.experiment_root)
     if archives:
@@ -267,7 +366,7 @@ def render_report(config: ExperimentWorkflowConfig) -> str:
     lines.extend(["", "## Interpretation and limitations", "",
                   "- This is an exploratory collection from one GPU/driver with a small timed sample. Timing differences alone do not establish an architectural cause, statistical significance, or a ranking on other devices.",
                   "- GB/s follows the exported experiment metric definition. Useful payload, modeled shader accesses, and physical memory traffic are different quantities; cross-experiment GB/s comparisons require matching definitions.",
-                  f"- {LIMITATIONS.get(config.id.split('_', 1)[0], 'Coverage is limited to the implemented variants and selected problem sizes.')}",
+                  f"- {limitations.get(number, 'Coverage is limited to the implemented variants and selected problem sizes.')}",
                   "- Derived table/chart links require verified content provenance, including source and tool hashes; the table above uses raw rows directly.", ""])
     return "\n".join(lines)
 

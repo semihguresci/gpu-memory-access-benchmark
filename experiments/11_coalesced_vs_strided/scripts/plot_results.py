@@ -49,7 +49,7 @@ def _format_stride_ticks(values: np.ndarray) -> list[str]:
 
 def _prepare_axes(ax: plt.Axes, title: str, ylabel: str, yscale: str | None = None, baseline: float | None = None) -> None:
     ax.set_title(title)
-    ax.set_xlabel("stride")
+    ax.set_xlabel("Source stride (uint32 elements), contiguous destination")
     ax.set_ylabel(ylabel)
     ax.grid(True, which="both", alpha=0.3)
     ax.set_xscale("log", base=2)
@@ -100,7 +100,7 @@ def main() -> None:
         "stride",
         "gbps_median",
         CHARTS_DIR / "coalesced_vs_strided_median_gbps.png",
-        "Experiment 11: Median Bandwidth by Stride",
+        "Experiment 11: Median Useful Payload Throughput by Source Stride",
         "GB/s (median, log scale)",
         yscale="log",
         color="tab:green",

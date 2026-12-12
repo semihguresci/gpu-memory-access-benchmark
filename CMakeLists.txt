@@ -82,7 +82,7 @@ if(MSVC)
     target_compile_options(gpu_memory_layout_experiments PRIVATE /W4 /permissive-)
     set_target_properties(gpu_memory_layout_experiments PROPERTIES
         VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-        VS_DEBUGGER_COMMAND_ARGUMENTS "--validation --experiment all --iterations 10 --warmup 3 --size 16M --output \"${CMAKE_SOURCE_DIR}/results/tables/all_run\""
+        VS_DEBUGGER_COMMAND_ARGUMENTS "--validation --experiment all --iterations 10 --warmup 3 --output \"${CMAKE_SOURCE_DIR}/results/tables/all_run\""
     )
 else()
     target_compile_options(gpu_memory_layout_experiments PRIVATE -Wall -Wextra -Wpedantic)

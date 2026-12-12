@@ -26,8 +26,19 @@ layout(push_constant) uniform PushConstants {
     uint chain_start_stride;
 } push_constants;
 
-uint chain_start(uint id, uint chain) {
-    return (id + chain * push_constants.chain_start_stride) % push_constants.element_count;
+// Permute the low byte within each block, then rotate blocks per lane.
+// The same permutation scatters the initial requests for all chain counts.
+uint permute_start_id(uint id) {
+    const uint blocks = push_constants.element_count / 256u;
+    const uint block = id / 256u;
+    const uint lane = ((id ^ block) * 73u) % 256u;
+    const uint rotation = (lane * 0x9e3779b9u) >> 8u;
+    return ((block + rotation) % blocks) * 256u + lane;
+}
+
+uint chain_start(uint base, uint chain) {
+    const uint offset = (chain * push_constants.chain_start_stride) % push_constants.element_count;
+    return (base + offset) % push_constants.element_count;
 }
 
 // Mixing must stay in lockstep with the CPU oracle.
@@ -58,51 +69,52 @@ void main() {
     uint address_14 = 0u;
     uint address_15 = 0u;
 
-    address_0 = chain_start(id, 0u);
+    const uint base = permute_start_id(id);
+    address_0 = chain_start(base, 0u);
     if (kChainCount > 1u) {
-        address_1 = chain_start(id, 1u);
+        address_1 = chain_start(base, 1u);
     }
     if (kChainCount > 2u) {
-        address_2 = chain_start(id, 2u);
+        address_2 = chain_start(base, 2u);
     }
     if (kChainCount > 3u) {
-        address_3 = chain_start(id, 3u);
+        address_3 = chain_start(base, 3u);
     }
     if (kChainCount > 4u) {
-        address_4 = chain_start(id, 4u);
+        address_4 = chain_start(base, 4u);
     }
     if (kChainCount > 5u) {
-        address_5 = chain_start(id, 5u);
+        address_5 = chain_start(base, 5u);
     }
     if (kChainCount > 6u) {
-        address_6 = chain_start(id, 6u);
+        address_6 = chain_start(base, 6u);
     }
     if (kChainCount > 7u) {
-        address_7 = chain_start(id, 7u);
+        address_7 = chain_start(base, 7u);
     }
     if (kChainCount > 8u) {
-        address_8 = chain_start(id, 8u);
+        address_8 = chain_start(base, 8u);
     }
     if (kChainCount > 9u) {
-        address_9 = chain_start(id, 9u);
+        address_9 = chain_start(base, 9u);
     }
     if (kChainCount > 10u) {
-        address_10 = chain_start(id, 10u);
+        address_10 = chain_start(base, 10u);
     }
     if (kChainCount > 11u) {
-        address_11 = chain_start(id, 11u);
+        address_11 = chain_start(base, 11u);
     }
     if (kChainCount > 12u) {
-        address_12 = chain_start(id, 12u);
+        address_12 = chain_start(base, 12u);
     }
     if (kChainCount > 13u) {
-        address_13 = chain_start(id, 13u);
+        address_13 = chain_start(base, 13u);
     }
     if (kChainCount > 14u) {
-        address_14 = chain_start(id, 14u);
+        address_14 = chain_start(base, 14u);
     }
     if (kChainCount > 15u) {
-        address_15 = chain_start(id, 15u);
+        address_15 = chain_start(base, 15u);
     }
 
     for (uint step = 0u; step < kChainSteps; ++step) {

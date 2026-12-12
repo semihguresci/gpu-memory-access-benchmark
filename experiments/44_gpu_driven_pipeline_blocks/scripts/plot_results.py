@@ -56,15 +56,20 @@ def main() -> None:
     generated_charts.append(CHARTS_DIR / "gpu_driven_pipeline_blocks_ms.png")
     plt.close(fig)
 
-    fig, ax = plt.subplots(figsize=(10, 6))
-    for variant in summary["variant"].unique():
-        subset = summary[summary["variant"] == variant].sort_values("problem_size")
-        ax.plot(subset["problem_size"], subset["throughput_median"], marker="o", linewidth=2.0, label=variant)
-    ax.set_title("Experiment 44: Throughput by Element Count")
-    ax.set_xlabel("problem size (elements)")
-    ax.set_ylabel("throughput (elements/s, median)")
-    ax.grid(True, alpha=0.3)
-    ax.legend()
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5))
+    for ax, metric, title in (
+        (axes[0], "useful_payload_gbps_median", "Useful input and final output"),
+        (axes[1], "estimated_request_gbps_median", "Estimated storage-buffer requests"),
+    ):
+        for variant, group in summary.groupby("variant"):
+            subset = group.sort_values("problem_size")
+            ax.plot(subset["problem_size"], subset[metric], marker="o", linewidth=2.0, label=variant)
+        ax.set_title(title)
+        ax.set_xlabel("problem size (elements)")
+        ax.set_ylabel("median GB/s")
+        ax.grid(True, alpha=0.3)
+        ax.legend()
+    fig.suptitle("Experiment 44 · Pipeline throughput")
     fig.tight_layout()
     fig.savefig(CHARTS_DIR / "gpu_driven_pipeline_blocks_throughput.png", dpi=150)
     generated_charts.append(CHARTS_DIR / "gpu_driven_pipeline_blocks_throughput.png")

@@ -12,7 +12,10 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 from analysis_integrity import write_analysis_provenance
-from refresh_experiment_reports import current_artifacts, load_export, matching_archives, render_report, select_focus_rows, validate_export
+from refresh_experiment_reports import (
+    _measurement_details, current_artifacts, load_export, matching_archives, render_report,
+    select_focus_rows, validate_export,
+)
 
 
 EXPERIMENT_ID = "18_register_pressure_proxy"
@@ -48,6 +51,29 @@ class RefreshReportTests(unittest.TestCase):
         self.payload["metadata"]["timed_iterations"] = 2
         with self.assertRaisesRegex(ValueError, "missing iterations"):
             validate_export(self.payload, EXPERIMENT_ID)
+
+    def test_paired_report_requires_both_schedulers_and_identical_ordered_costs(self) -> None:
+        def queue_row(mode: str, digest: int) -> dict:
+            notes = (f"distribution=uniform_cost;scheduling_mode={mode};"
+                     f"input_digest={digest};total_task_iterations=99")
+            return {**make_row(mode), "notes": notes}
+
+        static = queue_row("static_partitioned", 2**60)
+        persistent = queue_row("persistent_queue", 2**60)
+        lines = _measurement_details("40", [static, persistent])
+        self.assertIn("total_task_iterations=99", lines[-1])
+        for rows in ([static], [static, queue_row("persistent_queue", 2**60 + 1)]):
+            with self.assertRaisesRegex(ValueError, "paired controls"):
+                _measurement_details("40", rows)
+
+    def test_record_fraction_and_full_path_reuse_ratio(self) -> None:
+        row = {**make_row(), "notes": "logical_bytes_per_particle=64;storage_bytes_per_particle=112"}
+        self.assertIn("57.14%", _measurement_details("08", [row])[-1])
+        pair = [{**make_row(), "notes": "placement=host_visible_direct"},
+                {**make_row(), "notes": "placement=device_local_staged", "gpu_ms": 1.5}]
+        ratio = _measurement_details("28", pair)[-1]
+        self.assertIn("K=1", ratio)
+        self.assertIn("1.500", ratio)
 
     def test_selects_largest_common_size_without_mixing_dispatches(self) -> None:
         rows = [make_row("a", 1024), make_row("a", 2048), make_row("b", 1024),

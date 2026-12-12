@@ -165,7 +165,7 @@ AppOptions ArgumentParser::parse(int argc, char** argv, const std::vector<std::s
     }
 
     AppOptions options{};
-    std::string size_text = "4M";
+    std::string size_text;
     CLI::App app{"GPU memory layout experiments"};
 
     app.add_flag("--validation", options.enable_validation, "Enable Vulkan validation layers");
@@ -174,9 +174,8 @@ AppOptions ArgumentParser::parse(int argc, char** argv, const std::vector<std::s
     app.add_option("--warmup", options.warmup_iterations, "Warmup iterations")->check(CLI::NonNegativeNumber);
     app.add_flag("--verbose-progress", options.verbose_progress,
                  "Enable verbose per-stage progress logs during experiment execution");
-    app.add_option(
-        "--size", size_text,
-        "Total scratch budget in bytes or with K/M/G suffix; experiments may split it across multiple buffers");
+    const auto* size_option = app.add_option(
+        "--size", size_text, "Total scratch budget in bytes or with K/M/G suffix. Omit for per-experiment defaults.");
     app.add_option("--device", options.device_selection,
                    "Physical device selection: 0-based index among enumerated devices, or a case-insensitive "
                    "substring of the deviceName. Empty selects the first compute-capable device");
@@ -189,7 +188,7 @@ AppOptions ArgumentParser::parse(int argc, char** argv, const std::vector<std::s
     }
 
     VkDeviceSize parsed_size = 0;
-    if (!parse_size(size_text, parsed_size)) {
+    if (size_option->count() != 0U && !parse_size(size_text, parsed_size)) {
         std::cerr << "Invalid --size value. Use bytes or N[K|M|G], e.g. 4194304 or 4M.\n";
         std::exit(2);
     }

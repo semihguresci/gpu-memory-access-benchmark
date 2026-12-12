@@ -682,6 +682,7 @@ double run_output_poison_stage(VulkanContext& context, const BufferResources& bu
     const VkDeviceSize bytes = compute_span_bytes(static_cast<uint32_t>(reference.size()));
     return context.measure_gpu_time_ms([&](VkCommandBuffer command_buffer) {
         const VkBufferMemoryBarrier write_barrier{.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+                                                  .pNext = nullptr,
                                                   .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
                                                   .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
                                                   .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -746,6 +747,7 @@ double run_readback_stage(VulkanContext& context, const BufferResources& buffers
 
         const VkBufferMemoryBarrier host_read_barrier{
             .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+            .pNext = nullptr,
             .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
             .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -762,7 +764,7 @@ double run_readback_stage(VulkanContext& context, const BufferResources& buffers
 void record_case_notes(std::string& notes, const VariantDescriptor& descriptor, uint32_t element_count,
                        uint32_t grid_width, uint32_t grid_height, uint64_t request_bytes, uint64_t checksum,
                        uint32_t source_span_bytes, uint64_t scratch_size_bytes, const ImageResource* image_resource,
-                       double upload_ms, double image_transition_ms, bool correctness_pass, bool dispatch_ok) {
+                       double upload_ms, double image_transition_ms, bool correctness_pass) {
     append_note(notes, "element_count=" + std::to_string(element_count));
     append_note(notes, "representation=" + representation_name(descriptor.kind));
     append_note(notes,
@@ -794,9 +796,6 @@ void record_case_notes(std::string& notes, const VariantDescriptor& descriptor, 
     append_note(notes, "oracle=reference_complement_before_every_dispatch");
     append_note(notes, "output_preparation=transfer_outside_dispatch_timing");
     append_note(notes, "result_checksum=" + std::to_string(checksum));
-    if (!dispatch_ok) {
-        append_note(notes, "dispatch_ms_non_finite");
-    }
     if (!correctness_pass) {
         append_note(notes, "correctness_mismatch");
     }
@@ -825,10 +824,15 @@ bool run_case(VulkanContext& context, const BenchmarkRunner& runner,
 
     for (int warmup = 0; warmup < runner.warmup_iterations(); ++warmup) {
         if (!std::isfinite(run_output_poison_stage(context, buffers, reference_outputs))) {
+            std::cerr << "[" << kExperimentId << "] Output refill failed during warmup.\n";
             return false;
         }
         const double dispatch_ms = run_dispatch_stage(context, pipeline_resources, element_count, grid_width,
                                                       grid_height, descriptor.access_mode, max_dispatch_groups_x);
+        if (!std::isfinite(dispatch_ms)) {
+            std::cerr << "[" << kExperimentId << "] Warmup dispatch failed.\n";
+            return false;
+        }
         if (verbose_progress) {
             std::cout << "[" << kExperimentId << "] warmup " << (warmup + 1) << "/" << runner.warmup_iterations()
                       << " variant=" << descriptor.variant_name << ", dispatch_ms=" << dispatch_ms << "\n";
@@ -838,18 +842,23 @@ bool run_case(VulkanContext& context, const BenchmarkRunner& runner,
     for (int iteration = 0; iteration < runner.timed_iterations(); ++iteration) {
         const auto start = std::chrono::high_resolution_clock::now();
         if (!std::isfinite(run_output_poison_stage(context, buffers, reference_outputs))) {
+            std::cerr << "[" << kExperimentId << "] Output refill failed during a timed iteration.\n";
             return false;
         }
         const double dispatch_ms = run_dispatch_stage(context, pipeline_resources, element_count, grid_width,
                                                       grid_height, descriptor.access_mode, max_dispatch_groups_x);
-        const double readback_ms = run_readback_stage(context, buffers, bytes);
+        if (!std::isfinite(dispatch_ms)) {
+            std::cerr << "[" << kExperimentId << "] Timed dispatch failed.\n";
+            return false;
+        }
+        if (!std::isfinite(run_readback_stage(context, buffers, bytes))) {
+            std::cerr << "[" << kExperimentId << "] Output readback failed.\n";
+            return false;
+        }
         const auto end = std::chrono::high_resolution_clock::now();
         const std::chrono::duration<double, std::milli> end_to_end_ms = end - start;
 
-        const bool dispatch_ok = std::isfinite(dispatch_ms);
-        const bool readback_ok = std::isfinite(readback_ms);
-        const bool correctness_pass =
-            dispatch_ok && readback_ok && validate_outputs(output_values, reference_outputs, element_count);
+        const bool correctness_pass = validate_outputs(output_values, reference_outputs, element_count);
         const uint64_t checksum = compute_output_checksum(output_values, element_count);
         output.all_points_correct = output.all_points_correct && correctness_pass;
         dispatch_samples.push_back(dispatch_ms);
@@ -857,7 +866,7 @@ bool run_case(VulkanContext& context, const BenchmarkRunner& runner,
         std::string notes;
         record_case_notes(notes, descriptor, element_count, grid_width, grid_height, request_bytes, checksum,
                           static_cast<uint32_t>(bytes), scratch_size_bytes, image_resource, upload_ms,
-                          image_transition_ms, correctness_pass, dispatch_ok);
+                          image_transition_ms, correctness_pass);
 
         output.rows.push_back(BenchmarkMeasurementRow{
             .experiment_id = kExperimentId,
@@ -1004,7 +1013,6 @@ run_buffer_vs_image_representation_experiment(VulkanContext& context, const Benc
 
     const std::vector<VariantDescriptor> variants = build_variant_descriptors();
     const std::vector<uint32_t> problem_sizes = build_problem_sizes(max_element_count);
-    std::vector<uint32_t> staged_input_values(max_element_count, 0U);
 
     for (uint32_t element_count : problem_sizes) {
         const uint32_t grid_width = grid_width_for(element_count);
@@ -1014,7 +1022,7 @@ run_buffer_vs_image_representation_experiment(VulkanContext& context, const Benc
         if (staging_values == nullptr) {
             std::cerr << "[" << kExperimentId << "] Missing mapped upload pointer.\n";
             output.all_points_correct = false;
-            continue;
+            break;
         }
 
         struct RepresentationResources {
@@ -1038,9 +1046,18 @@ run_buffer_vs_image_representation_experiment(VulkanContext& context, const Benc
                 const double undefined_to_dst = run_image_transition_stage(
                     context, spec.image->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0U,
                     VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-                const double image_copy_ms =
-                    run_image_upload_stage(context, buffers.staging_in, spec.image->image, kMaxGridWidth,
-                                           element_count / kMaxGridWidth, bytes);
+                if (!std::isfinite(undefined_to_dst)) {
+                    std::cerr << "[" << kExperimentId << "] Transition to transfer destination failed.\n";
+                    output.all_points_correct = false;
+                    break;
+                }
+                upload_ms = run_image_upload_stage(context, buffers.staging_in, spec.image->image, kMaxGridWidth,
+                                                   element_count / kMaxGridWidth, bytes);
+                if (!std::isfinite(upload_ms)) {
+                    std::cerr << "[" << kExperimentId << "] Image upload failed.\n";
+                    output.all_points_correct = false;
+                    break;
+                }
                 const VkImageLayout final_layout = spec.kind == RepresentationKind::kStorageImage
                                                        ? VK_IMAGE_LAYOUT_GENERAL
                                                        : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -1048,19 +1065,22 @@ run_buffer_vs_image_representation_experiment(VulkanContext& context, const Benc
                     run_image_transition_stage(context, spec.image->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                                final_layout, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                                                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-                upload_ms = image_copy_ms;
-                image_transition_ms = (std::isfinite(undefined_to_dst) && std::isfinite(dst_to_final))
-                                          ? undefined_to_dst + dst_to_final
-                                          : std::numeric_limits<double>::quiet_NaN();
-                if (!std::isfinite(image_copy_ms) || !std::isfinite(image_transition_ms)) {
-                    std::cerr << "[" << kExperimentId << "] Image staging produced non-finite timing values.\n";
+                if (!std::isfinite(dst_to_final)) {
+                    std::cerr << "[" << kExperimentId << "] Transition to shader access failed.\n";
                     output.all_points_correct = false;
+                    break;
                 }
+                image_transition_ms = undefined_to_dst + dst_to_final;
             } else {
                 const BufferResource& destination = spec.kind == RepresentationKind::kRowMajorBuffer
                                                         ? buffers.row_input_buffer
                                                         : buffers.column_input_buffer;
                 upload_ms = run_input_upload_stage(context, buffers.staging_in, destination, bytes);
+                if (!std::isfinite(upload_ms)) {
+                    std::cerr << "[" << kExperimentId << "] Buffer upload failed.\n";
+                    output.all_points_correct = false;
+                    break;
+                }
             }
 
             RepresentationPipelineResources pipeline{};
@@ -1068,7 +1088,7 @@ run_buffer_vs_image_representation_experiment(VulkanContext& context, const Benc
                                            sampler, pipeline)) {
                 destroy_pipeline_resources(context, pipeline);
                 output.all_points_correct = false;
-                continue;
+                break;
             }
 
             std::vector<uint32_t> logic_input_values(element_count, 0U);
@@ -1082,9 +1102,16 @@ run_buffer_vs_image_representation_experiment(VulkanContext& context, const Benc
                               grid_height, max_dispatch_groups_x, variant, spec.image, upload_ms, image_transition_ms,
                               config.scratch_size_bytes, output, config.verbose_progress)) {
                     output.all_points_correct = false;
+                    break;
                 }
             }
             destroy_pipeline_resources(context, pipeline);
+            if (!output.all_points_correct) {
+                break;
+            }
+        }
+        if (!output.all_points_correct) {
+            break;
         }
     }
 

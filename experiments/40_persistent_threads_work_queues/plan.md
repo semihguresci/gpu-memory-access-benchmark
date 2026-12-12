@@ -19,19 +19,20 @@ By the end of this investigation, you should be able to:
 - Record assumptions and known unknowns before running the benchmarks.
 
 ## 4. Hypothesis
-Persistent queue workers improve tail latency and total runtime for skewed workloads despite queue overhead.
+Persistent queue workers may reduce dispatch time for skewed workloads despite queue overhead.
 
 ## 5. Experimental Design
 ### Independent variables
-Work irregularity distributions, queue strategy, batch size, workgroup size.
+Task count, uniform or skewed cost distribution, and static or persistent scheduling.
 
 ### Controlled variables
 - Fixed benchmark harness and timing method (GPU timestamp queries).
-- Fixed data generation seeds per scenario where reproducibility is needed.
-- Fixed correctness oracle per variant.
+- Generate one ordered task-cost stream per size and distribution. Both schedulers reuse it and the same CPU checksum for every task. Validate the entire output after each measured dispatch.
+- Record an FNV-1a digest of ordered cost bytes and the exact loop iteration total. Analysis requires both strategies at each iteration and identical digests and totals before computing ratios.
+- Both strategies use 256 threads per workgroup. Each persistent workgroup claims 256 tasks per atomic increment. The final claim by each worker group terminates its loop.
 
 ### Metrics
-Runtime, imbalance metrics, queue contention, variance across runs.
+Report dispatch time, tasks/s, loop iteration totals and estimated storage-buffer traffic including 8 bytes per global queue increment. Individual task latency and queue stalls are unmeasured.
 
 ## 6. Implementation Plan
 1. Implement minimally correct baseline variant first.

@@ -677,6 +677,7 @@ void run_variant_case(VulkanContext& context, const BenchmarkRunner& runner, Lay
         append_note(notes, "storage_bytes_per_particle=" +
                                std::to_string(static_cast<uint64_t>(storage_stride_bytes(layout_variant))));
         append_note(notes, "logical_bytes_per_particle=" + std::to_string(static_cast<uint64_t>(kLogicalPayloadBytes)));
+        append_note(notes, "gbps_basis=useful_payload");
         append_note(notes, "alignment_waste_ratio=" + std::to_string(alignment_waste_ratio(layout_variant)));
         if (!dispatch_ok) {
             append_note(notes, "dispatch_ms_non_finite");

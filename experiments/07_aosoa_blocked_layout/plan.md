@@ -14,6 +14,7 @@
 ## 4. Method
 - Keep the logical particle update fixed and compare interleaved, blocked, and fully split storage.
 - Use the same workload size, timing path, and correctness rules for all layouts.
+- Require the updated mass to be within one FP32 rounding step of the reference for every particle, including blocked layouts.
 
 ## 5. Outputs
 - Median GPU time by layout.

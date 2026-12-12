@@ -1,26 +1,23 @@
 # Experiment 25: Spatial Binning or Clustered Culling Capstone
 
 ## 1. Focus
-- Combine earlier memory and primitive lessons into a rendering-adjacent compute pipeline.
+- Measure how input ordering affects an atomic append kernel that assigns each point to one spatial bin.
 
 ## 2. Question
-- Which list-building strategy performs best across sparse, dense, and clustered scene distributions?
+- How does grouping points by bin change append time across sparse, dense, and clustered scenes?
 
 ## 3. Variants
-- `naive_append`
-- `local_staging`
-- `compacted_lists`
-- coherent and incoherent scene ordering
+- `global_append` processes the shuffled scene.
+- `coherent_append` processes the same points sorted on the CPU by bin and entity ID.
 
 ## 4. Method
-- Build bin or cluster membership lists from the same deterministic scene generator.
-- Compare pipeline variants under several scene distributions while keeping object counts and correctness rules fixed.
+- Run the same GPU kernel on both orderings. Validate every bin's count and sorted entity IDs against a CPU reference after each dispatch.
+- Model 20 storage-buffer bytes per entity. The input record uses 8 bytes, the counter atomic uses a 4-byte read and a 4-byte write, and the entity ID store uses 4 bytes.
 
 ## 5. Outputs
-- Total GPU time by pipeline variant.
-- Stage breakdown for list construction.
-- Practical winner by scene distribution.
+- Median GPU time and entities/s for each ordering and scene.
+- Estimated GB/s with `global_atomic_count`, `atomic_rmw_model_bytes`, and `estimated_global_total_bytes` recorded in the export.
 
 ## 6. Interpretation
-- This is an end-to-end engineering experiment, not a pure microbenchmark.
-- A good result is one that explains which earlier primitive or access-pattern choice mattered in the final pipeline.
+- The measured kernel excludes CPU sorting. A faster append cannot establish whether sorting pays off end to end.
+- Estimated source-level requests do not measure physical memory traffic.

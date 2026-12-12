@@ -3,7 +3,7 @@
 ## 1. Lecture Focus
 - Concept: Light-to-tile overlap counting strategies.
 - Why this matters: Highly relevant to Forward+, tiled deferred, and many-light rendering techniques.
-- Central question: How do append/list-build strategies trade contention, load balance, and throughput?
+- How do atomic increments compare with serial and parallel tile scans when the same number of hits concentrates on fewer tiles?
 
 ## 2. Learning Objectives
 By the end of this investigation, you should be able to:
@@ -28,6 +28,8 @@ Light count, uniform/clustered light distribution and light-centric atomic versu
 ### Controlled variables
 - Fixed benchmark harness and timing method (GPU timestamp queries).
 - Fixed data generation seeds per scenario where reproducibility is needed.
+- Both scenes draw the same ordered radii (82–450 units of 1/4096) and sub-tile coordinates. Whole-tile translations move centers from the 10×10 interior to the central 4×4 tiles. A three-tile margin accommodates the maximum radius and the extra candidate tile on each side. The wide scene therefore excludes edge centers.
+- For each size, match the number of overlaps and candidate tests across scenes for each strategy. Check both totals in the host oracle and analysis. Concentration changes which counters are hot and may also change locality.
 - Fixed correctness oracle per variant.
 - Validate every tile count against the deterministic CPU overlap oracle after each timed iteration. Derive total overlaps from the measured tile counts on the CPU outside GPU timing; no global statistics atomics run in any strategy.
 
@@ -49,7 +51,7 @@ GPU time and logical lights/s. Export modeled requested global bytes: light-cent
 - What would change in a production rendering/compute pipeline?
 
 ## 8. Deliverables
-Light count scaling chart, tile-size map, contention discussion.
+Light count scaling chart, candidate and overlap totals, and contention discussion for a fixed 16×16 tile grid.
 
 Minimum artifact set:
 - one core chart

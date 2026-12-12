@@ -34,7 +34,11 @@ constexpr uint32_t kMinimumLightCount = 4096U;
 constexpr uint32_t kStatsWordCount = 2U;
 constexpr uint32_t kStatsModeSentinel = 0xFFFFFFFFU;
 constexpr float kIntersectionDistanceEpsilon = 1.0e-6F;
-constexpr float kStableRadiusBias = 1.0e-5F;
+// Quantize positions and radii on a binary grid. Integral tile translations
+// then preserve every distance test, including lights near tile boundaries.
+constexpr uint32_t kSubdivisions = 256U;
+constexpr uint32_t kMarginTiles = 3U; // two for the radius plus one for candidate expansion
+static_assert(kTileCountX == 16U && kTileCountY == 16U);
 
 enum class AssignmentMode : uint32_t {
     // One shader invocation per light. Fast when overlap lists are sparse, but
@@ -113,7 +117,7 @@ static_assert(sizeof(PushConstants) == (sizeof(uint32_t) * 4U));
 struct PreparedCaseData {
     // CPU oracle for the tile_count_buffer produced by all three shader modes.
     std::vector<uint32_t> expected_tile_counts;
-    // CPU oracle for stats_buffer[0], the total number of light/tile overlaps.
+    uint64_t atomic_candidate_tests = 0U;
     uint64_t expected_total_overlaps = 0U;
 };
 
@@ -188,45 +192,28 @@ std::vector<uint32_t> build_problem_sizes(uint32_t max_lights) {
     return sizes;
 }
 
-float sample_signed(std::mt19937& generator) {
-    return (static_cast<float>(generator() & 0xFFFFU) / 32767.5F) - 1.0F;
-}
-
-float sample_unit(std::mt19937& generator) {
-    return static_cast<float>(generator() & 0xFFFFU) / 65535.0F;
-}
-
 std::vector<LightRecord> build_lights(DistributionKind distribution, uint32_t light_count, uint32_t seed) {
     std::mt19937 generator(seed);
     std::vector<LightRecord> lights(light_count);
-
-    for (uint32_t index = 0U; index < light_count; ++index) {
-        // Uniform lights approximate a broad scene. Center-clustered lights
-        // deliberately stress atomic contention in the light-centric path.
-        float x = sample_unit(generator);
-        float y = sample_unit(generator);
-        float radius = 0.02F + (sample_unit(generator) * 0.09F);
-
-        if (distribution == DistributionKind::CenterClustered) {
-            if (sample_unit(generator) < 0.75F) {
-                x = std::clamp(0.5F + (sample_signed(generator) * 0.18F), 0.0F, 1.0F);
-                y = std::clamp(0.5F + (sample_signed(generator) * 0.18F), 0.0F, 1.0F);
-            }
-            radius = 0.03F + (sample_unit(generator) * 0.10F);
-        }
-
-        // Apply a tiny inward bias so exact tangent cases do not flip between
-        // the CPU oracle and GPU shader at large light counts.
-        const float stable_radius = std::max(radius - kStableRadiusBias, 0.0F);
-        lights[index] = LightRecord{
-            .position_x = x,
-            .position_y = y,
-            .radius = stable_radius,
-            .intensity = 0.5F + (sample_unit(generator) * 2.0F),
+    constexpr float kGridScale = 1.0F / (kTileCountX * kSubdivisions);
+    // Both distributions consume the same draws. Only the integer tile changes,
+    // from the unclipped 10x10 interior to the central 4x4 tiles.
+    const auto position = [&]() {
+        const auto choice = generator();
+        const auto tile = distribution == DistributionKind::CenterClustered
+                              ? 6U + (choice % 4U)
+                              : kMarginTiles + (choice % (kTileCountX - (2U * kMarginTiles)));
+        const auto fraction = generator() % kSubdivisions;
+        return static_cast<float>((tile * kSubdivisions) + fraction) * kGridScale;
+    };
+    for (LightRecord& light : lights) {
+        light = LightRecord{
+            .position_x = position(),
+            .position_y = position(),
+            .radius = static_cast<float>(82U + (generator() % 369U)) * kGridScale,
+            .intensity = 1.0F,
         };
     }
-
-    std::shuffle(lights.begin(), lights.end(), generator);
     return lights;
 }
 
@@ -281,6 +268,8 @@ PreparedCaseData prepare_case_data(const std::vector<LightRecord>& lights, uint3
         min_tile_y = std::clamp(min_tile_y - 1, 0, static_cast<int>(kTileCountY) - 1);
         max_tile_y = std::clamp(max_tile_y + 1, 0, static_cast<int>(kTileCountY) - 1);
 
+        prepared.atomic_candidate_tests +=
+            static_cast<uint64_t>((max_tile_x - min_tile_x + 1) * (max_tile_y - min_tile_y + 1));
         for (int tile_y = min_tile_y; tile_y <= max_tile_y; ++tile_y) {
             for (int tile_x = min_tile_x; tile_x <= max_tile_x; ++tile_x) {
                 const uint32_t tile_x_u32 = static_cast<uint32_t>(tile_x);
@@ -637,6 +626,10 @@ void record_case_notes(std::string& notes, AssignmentMode mode, DistributionKind
     append_note(notes, "tile_count_x=" + std::to_string(kTileCountX));
     append_note(notes, "tile_count_y=" + std::to_string(kTileCountY));
     append_note(notes, "expected_total_overlaps=" + std::to_string(prepared.expected_total_overlaps));
+    const uint64_t tests = mode == AssignmentMode::LightAtomic ? prepared.atomic_candidate_tests
+                                                               : static_cast<uint64_t>(light_count) * kTileCount;
+    append_note(notes, "candidate_tile_tests=" + std::to_string(tests));
+    append_note(notes, "scene_pairing=whole_tile_translations");
     append_note(notes, "local_size_x=" + std::to_string(kWorkgroupSize));
     append_note(notes, "logical_payload_bytes=" + std::to_string(logical_payload_bytes));
     append_note(notes, "estimated_global_total_bytes=" + std::to_string(estimated_global_total_bytes));
@@ -822,16 +815,24 @@ run_tiled_light_assignment_experiment(VulkanContext& context, const BenchmarkRun
     }
 
     const std::vector<uint32_t> problem_sizes = build_problem_sizes(max_light_count);
+    std::vector<std::pair<uint64_t, uint64_t>> reference_work;
     for (const auto& distribution : kDistributionDescriptors) {
-        const uint32_t distribution_seed =
-            config.pattern_seed ^ (static_cast<uint32_t>(distribution.kind) * 0x9E3779B9U);
         // Build the largest deterministic light set once per distribution. Each
         // smaller problem size uses a prefix of the same distribution so scaling
         // trends are not polluted by a different random scene.
         const std::vector<LightRecord> case_lights =
-            build_lights(distribution.kind, max_light_count, distribution_seed);
-        for (uint32_t light_count : problem_sizes) {
+            build_lights(distribution.kind, max_light_count, config.pattern_seed);
+        for (std::size_t i = 0; i < problem_sizes.size(); ++i) {
+            const uint32_t light_count = problem_sizes[i];
             const PreparedCaseData prepared = prepare_case_data(case_lights, light_count);
+            const auto work = std::pair{prepared.atomic_candidate_tests, prepared.expected_total_overlaps};
+            if (reference_work.size() == i) {
+                reference_work.push_back(work);
+            } else if (work != reference_work[i]) {
+                std::cerr << "[" << kExperimentId << "] Candidate or overlap count changed across scenes.\n";
+                output.all_points_correct = false;
+                break;
+            }
             for (const auto& assignment : kAssignmentDescriptors) {
                 if (!run_case(context, runner, pipeline, buffers, assignment.mode, distribution.kind, light_count,
                               case_lights, prepared, max_dispatch_groups_x, output, config.verbose_progress)) {

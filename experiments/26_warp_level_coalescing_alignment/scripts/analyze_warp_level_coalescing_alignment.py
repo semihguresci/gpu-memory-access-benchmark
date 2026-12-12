@@ -264,7 +264,7 @@ def _build_relative(summary: pd.DataFrame) -> pd.DataFrame:
         (relative["gpu_ms_median"] - relative["aligned_gpu_ms_median"]) / relative["aligned_gpu_ms_median"]
     ) * 100.0
     relative["gbps_ratio_vs_aligned"] = relative["gbps_median"] / relative["aligned_gbps_median"]
-    relative["gbps_delta_pct_vs_aligned"] = (1.0 - relative["gbps_ratio_vs_aligned"]) * 100.0
+    relative["gbps_delta_pct_vs_aligned"] = (relative["gbps_ratio_vs_aligned"] - 1.0) * 100.0
     relative["throughput_ratio_vs_aligned"] = relative["throughput_median"] / relative["aligned_throughput_median"]
 
     columns = [

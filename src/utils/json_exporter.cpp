@@ -61,7 +61,9 @@ void JsonExporter::write_benchmark_results(const std::vector<BenchmarkResult>& r
                         {"timed_iterations", metadata.timed_iterations},
                         {"measurement_revision", metadata.measurement_revision},
                         {"command_line", metadata.command_line},
-                        {"shader_binary_directory", metadata.shader_binary_directory}};
+                        {"shader_binary_directory", metadata.shader_binary_directory},
+                        {"shader_resolution", metadata.shader_resolution},
+                        {"scratch_bytes_by_experiment", metadata.scratch_bytes_by_experiment}};
     root["results"] = nlohmann::json::array();
 
     for (const auto& result : results) {

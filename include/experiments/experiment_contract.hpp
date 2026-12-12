@@ -3,6 +3,7 @@
 #include "benchmark_runner.hpp"
 
 #include <array>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -28,4 +29,6 @@ struct ExperimentDescriptor {
     ExperimentRunFn run = nullptr;
     std::array<uint32_t, 3> required_local_size{1U, 1U, 1U};
     uint32_t required_shared_memory_bytes = 0;
+    uint64_t native_default_bytes = 0;
+    uint64_t minimum_scratch_bytes = 1;
 };

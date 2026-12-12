@@ -11,10 +11,14 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <vector>
 
 #ifdef _WIN32
@@ -114,6 +118,65 @@ void expect_heap_placement_export_contract(const nlohmann::json& row, const std:
     EXPECT_LE(*live_payload, *scratch);
     EXPECT_EQ(*buffer_span, row.at("problem_size").get<uint64_t>() * sizeof(uint32_t));
     EXPECT_EQ(*live_payload, *buffer_span * *live_count);
+    const auto placement = note_value(notes, "placement");
+    ASSERT_TRUE(placement.has_value());
+    EXPECT_EQ(integer_note_value(notes, "active_buffer_count"), *placement == "device_local_staged" ? 4U : 2U);
+    EXPECT_EQ(integer_note_value(notes, "reuse_kernel_count"), row.at("dispatch_count").get<uint64_t>());
+    EXPECT_EQ(note_value(notes, "oracle"), "per_iteration_input_epoch");
+}
+
+// Compare the paired rows independently of their order in the export. Grouping by
+// size and iteration prevents unrelated inputs from fulfilling a missing pair.
+void expect_matched_pairs(const nlohmann::json& rows, std::string_view group_field, std::string_view member_field,
+                          const std::set<std::string_view>& expected_members,
+                          std::initializer_list<std::string_view> matched_fields) {
+    using GroupKey = std::tuple<uint64_t, uint64_t, std::string_view>;
+    using Measurements = std::vector<uint64_t>;
+    std::map<GroupKey, std::map<std::string_view, Measurements>> groups;
+    for (const auto& row : rows) {
+        const auto& notes = row.at("notes").get_ref<const std::string&>();
+        const auto group = note_value(notes, group_field);
+        const auto member = note_value(notes, member_field);
+        ASSERT_TRUE(group.has_value()) << group_field;
+        ASSERT_TRUE(member.has_value()) << member_field;
+        ASSERT_TRUE(expected_members.contains(*member)) << *member;
+        const GroupKey key{row.at("problem_size").get<uint64_t>(), row.at("iteration").get<uint64_t>(), *group};
+        Measurements values;
+        for (const auto field : matched_fields) {
+            const auto value = integer_note_value(notes, field);
+            ASSERT_TRUE(value.has_value()) << field;
+            values.push_back(*value);
+        }
+        auto& members = groups[key];
+        if (!members.empty()) {
+            EXPECT_EQ(members.begin()->second, values) << *group << " / " << *member;
+        }
+        ASSERT_TRUE(members.emplace(*member, values).second) << "Duplicate " << *member;
+    }
+    ASSERT_FALSE(groups.empty());
+    for (const auto& [key, members] : groups) {
+        EXPECT_EQ(members.size(), expected_members.size()) << "Incomplete pair for " << std::get<2>(key);
+    }
+}
+
+void expect_source_stride_sweep(const nlohmann::json& rows) {
+    std::set<uint64_t> remaining{1U, 2U, 4U, 8U, 16U, 32U, 64U};
+    ASSERT_FALSE(rows.empty());
+    const auto count = rows.front().at("problem_size").get<uint64_t>();
+    ASSERT_GT(count, 0U);
+    for (const auto& row : rows) {
+        const auto& notes = row.at("notes").get_ref<const std::string&>();
+        const auto stride = integer_note_value(notes, "stride");
+        ASSERT_TRUE(stride.has_value());
+        EXPECT_EQ(remaining.erase(*stride), 1U) << "Duplicate or unexpected stride " << *stride;
+        EXPECT_EQ(row.at("variant").get<std::string>(), "stride_" + std::to_string(*stride));
+        EXPECT_EQ(row.at("problem_size").get<uint64_t>(), count);
+        EXPECT_EQ(integer_note_value(notes, "source_span_bytes"), count * *stride * sizeof(uint32_t));
+        EXPECT_EQ(integer_note_value(notes, "destination_span_bytes"), count * sizeof(uint32_t));
+        EXPECT_EQ(integer_note_value(notes, "destination_stride"), 1U);
+        EXPECT_EQ(note_value(notes, "gbps_basis"), "useful_payload");
+    }
+    EXPECT_TRUE(remaining.empty());
 }
 
 void expect_scan_export_contract(const nlohmann::json& row, const std::string& notes) {
@@ -189,6 +252,21 @@ void expect_estimated_atomic_traffic_contract(const nlohmann::json& row, const s
     ASSERT_TRUE(std::isfinite(gpu_ms));
     ASSERT_GT(gpu_ms, 0.0);
     EXPECT_NEAR(row.at("gbps").get<double>() * gpu_ms * 1.0e6, static_cast<double>(expected_bytes), 1.0);
+}
+
+void expect_histogram_traffic(const nlohmann::json& row, const std::string& notes) {
+    const auto count = row.at("problem_size").get<uint64_t>();
+    const auto atomics = integer_note_value(notes, "global_atomic_count");
+    ASSERT_TRUE(atomics.has_value());
+    if (note_value(notes, "implementation") == "global_atomics") {
+        EXPECT_EQ(*atomics, count);
+    } else {
+        EXPECT_EQ(note_value(notes, "implementation"), "privatized_shared");
+        EXPECT_GT(*atomics, 0U);
+        EXPECT_LE(*atomics, count);
+    }
+    EXPECT_EQ(integer_note_value(notes, "estimated_global_histogram_bytes"), *atomics * 8U);
+    expect_estimated_atomic_traffic_contract(row, notes, (count * sizeof(uint32_t)) + (*atomics * 8U));
 }
 
 void expect_culling_export_contract(const nlohmann::json& row, const std::string& notes) {
@@ -294,6 +372,19 @@ void expect_dependent_load_export_contract(const nlohmann::json& row, const std:
     EXPECT_EQ(*resident, *span * 4U);
     EXPECT_EQ(*resident, kFourMiB);
     EXPECT_LE(*active, *resident);
+    const auto chains = integer_note_value(notes, "chain_count");
+    const auto steps = integer_note_value(notes, "chain_steps");
+    ASSERT_TRUE(chains.has_value());
+    ASSERT_TRUE(steps.has_value());
+    ASSERT_GT(*chains, 0U);
+    ASSERT_LE(*chains, 64U);
+    EXPECT_EQ(*chains * *steps, 64U);
+    EXPECT_EQ(integer_note_value(notes, "walk_total_loads"), 64U);
+    EXPECT_EQ(integer_note_value(notes, "initial_loads_per_invocation"), *chains);
+    EXPECT_EQ(integer_note_value(notes, "dependent_loads_per_invocation"), 64U - *chains);
+    EXPECT_EQ(integer_note_value(notes, "estimated_request_bytes"),
+              row.at("problem_size").get<uint64_t>() * 65U * sizeof(uint32_t));
+    EXPECT_EQ(note_value(notes, "chain_start_mapping"), "bijective_lane_block_permutation");
 }
 
 void expect_pipeline_traffic_export_contract(const nlohmann::json& row, const std::string& notes) {
@@ -305,6 +396,10 @@ void expect_pipeline_traffic_export_contract(const nlohmann::json& row, const st
     const bool staged = row.at("variant").get<std::string>() == "staged_three_dispatch";
     EXPECT_EQ(*estimated, staged ? (32U * count) + (4U * *visible) : 16U * count);
     EXPECT_EQ(note_value(notes, "gbps_mode"), "logical_payload_bytes");
+    const auto buckets = integer_note_value(notes, "bucket_count");
+    ASSERT_TRUE(buckets.has_value());
+    ASSERT_GT(*buckets, 0U);
+    EXPECT_EQ(integer_note_value(notes, "bucket_reset_value"), *buckets);
 }
 
 std::filesystem::path benchmark_binary_path() {
@@ -313,16 +408,21 @@ std::filesystem::path benchmark_binary_path() {
     return binary_dir / binary_name;
 }
 
-std::wstring widen_ascii(const std::string& text) {
-    return {text.begin(), text.end()};
-}
-
 int run_benchmark_smoke_case(const std::filesystem::path& binary_path, const SmokeCase& smoke_case,
                              const std::filesystem::path& output_base) {
+    std::string arguments = " --iterations 1 --warmup 0";
+    if (smoke_case.experiment_id != nullptr) {
+        arguments += " --experiment ";
+        arguments += smoke_case.experiment_id;
+    }
+    if (smoke_case.size_arg != nullptr) {
+        arguments += " --size ";
+        arguments += smoke_case.size_arg;
+    }
 #ifdef _WIN32
-    const std::wstring command = L"\"" + binary_path.wstring() + L"\" --experiment " +
-                                 widen_ascii(smoke_case.experiment_id) + L" --iterations 1 --warmup 0 --size " +
-                                 widen_ascii(smoke_case.size_arg) + L" --output \"" + output_base.wstring() + L"\"";
+    const std::wstring command = L"\"" + binary_path.wstring() + L"\"" +
+                                 std::wstring(arguments.begin(), arguments.end()) + L" --output \"" +
+                                 output_base.wstring() + L"\"";
 
     std::vector<wchar_t> command_buffer(command.begin(), command.end());
     command_buffer.push_back(L'\0');
@@ -346,9 +446,8 @@ int run_benchmark_smoke_case(const std::filesystem::path& binary_path, const Smo
     CloseHandle(process_info.hProcess);
     return static_cast<int>(exit_code);
 #else
-    const std::string command = "\"" + binary_path.string() + "\" --experiment " + smoke_case.experiment_id +
-                                " --iterations 1 --warmup 0 --size " + smoke_case.size_arg + " --output \"" +
-                                output_base.string() + "\"";
+    const std::string command =
+        "\"" + binary_path.string() + "\"" + arguments + " --output \"" + output_base.string() + "\"";
     return std::system(command.c_str());
 #endif
 }
@@ -410,6 +509,84 @@ TEST(ExperimentSmokeTests, RejectsScratchBudgetsTooSmallForReadOnlyProbes) {
     }
 }
 
+TEST(ExperimentSmokeTests, NativeDefaultsCompleteAllExperimentsWithOneSample) {
+    VulkanContext context;
+    if (!context.initialize(false) || !context.gpu_timestamps_supported()) {
+        GTEST_SKIP() << "A Vulkan device with timestamps is required.";
+    }
+    context.shutdown();
+    TestSupport::ScopedTempDirectory directory("gpu_memory_layout_native_defaults");
+    const auto output = directory.path() / "native_defaults";
+    ASSERT_EQ(run_benchmark_smoke_case(benchmark_binary_path(), {nullptr, nullptr}, output), 0);
+    std::ifstream file(output.string() + ".json");
+    ASSERT_TRUE(file.is_open());
+    const auto payload = nlohmann::json::parse(file);
+    const auto& metadata = payload.at("metadata");
+    const auto& budgets = metadata.at("scratch_bytes_by_experiment");
+    ASSERT_TRUE(budgets.is_object());
+    EXPECT_EQ(budgets.size(), 48U);
+    EXPECT_EQ(budgets.at("01_dispatch_basics").get<uint64_t>(), kFourMiB);
+    EXPECT_EQ(budgets.at("34_radix_sort_gpu").get<uint64_t>(), 8U * 1024U * 1024U);
+    EXPECT_EQ(budgets.at("47_block_reorder_factorial").get<uint64_t>(), 128U * 1024U * 1024U);
+    EXPECT_EQ(metadata.at("timed_iterations").get<int>(), 1);
+    EXPECT_EQ(metadata.at("warmup_iterations").get<int>(), 0);
+    const auto& rows = payload.at("rows");
+    ASSERT_TRUE(rows.is_array());
+    EXPECT_EQ(metadata.at("row_count").get<std::size_t>(), rows.size());
+    std::set<std::string> measured;
+    for (const auto& row : rows) {
+        const auto id = row.at("experiment_id").get<std::string>();
+        SCOPED_TRACE(id);
+        measured.insert(id);
+        ASSERT_TRUE(budgets.contains(id));
+        EXPECT_TRUE(row.at("correctness_pass").get<bool>());
+        const auto& notes = row.at("notes").get_ref<const std::string&>();
+        if (const auto scratch = integer_note_value(notes, "scratch_size_bytes")) {
+            EXPECT_EQ(*scratch, budgets.at(id).get<uint64_t>());
+        }
+        if (id == "23_histogram_atomic_contention") {
+            expect_histogram_traffic(row, notes);
+        } else if (id == "25_spatial_binning_clustered_culling_capstone") {
+            const auto entities = row.at("problem_size").get<uint64_t>();
+            EXPECT_EQ(integer_note_value(notes, "global_atomic_count"), entities);
+            // Read an 8-byte record, increment one counter and write a 4-byte ID.
+            expect_estimated_atomic_traffic_contract(row, notes, entities * (8U + 8U + 4U));
+        }
+    }
+    EXPECT_EQ(measured.size(), budgets.size());
+}
+
+TEST(ExperimentSmokeTests, OffsetWrapsForCountsAroundRequestedShift) {
+    VulkanContext context;
+    if (!context.initialize(false) || !context.gpu_timestamps_supported()) {
+        GTEST_SKIP() << "A Vulkan device with timestamps is required.";
+    }
+    context.shutdown();
+    TestSupport::ScopedTempDirectory directory("gpu_memory_layout_offset_wrap");
+    for (const uint64_t count : {1U, 16U, 17U, 18U}) {
+        SCOPED_TRACE(count);
+        const auto size = std::to_string(count * 3U * sizeof(float));
+        const auto output = directory.path() / size;
+        const SmokeCase smoke_case{.experiment_id = "05_global_id_mapping_variants", .size_arg = size.c_str()};
+        ASSERT_EQ(run_benchmark_smoke_case(benchmark_binary_path(), smoke_case, output), 0);
+        std::ifstream file(output.string() + ".json");
+        ASSERT_TRUE(file.is_open());
+        const auto payload = nlohmann::json::parse(file);
+        bool saw_offset = false;
+        for (const auto& row : payload.at("rows")) {
+            EXPECT_TRUE(row.at("correctness_pass").get<bool>());
+            if (row.at("variant").get<std::string>() == "offset") {
+                saw_offset = true;
+                const auto& notes = row.at("notes").get_ref<const std::string&>();
+                EXPECT_EQ(row.at("problem_size").get<uint64_t>(), count);
+                EXPECT_EQ(integer_note_value(notes, "requested_offset"), 17U);
+                EXPECT_EQ(integer_note_value(notes, "fixed_offset"), 17U % count);
+            }
+        }
+        EXPECT_TRUE(saw_offset);
+    }
+}
+
 TEST(ExperimentSmokeTests, RunsRepresentativeExperimentMatrix) {
     VulkanContext context;
     if (!context.initialize(false)) {
@@ -459,13 +636,34 @@ TEST(ExperimentSmokeTests, RunsRepresentativeExperimentMatrix) {
         EXPECT_GT(rows.size(), 0U);
         EXPECT_GT(results.size(), 0U);
 
+        const std::string_view experiment_id = smoke_case.experiment_id;
+        if (experiment_id == "11_coalesced_vs_strided") {
+            expect_source_stride_sweep(rows);
+        } else if (experiment_id == "28_device_local_vs_host_visible_heap_placement") {
+            expect_matched_pairs(rows, "reuse_kernel_count", "placement",
+                                 {"host_visible_direct", "device_local_staged"}, {"input_epoch"});
+        } else if (experiment_id == "38_frustum_vs_clustered_culling") {
+            expect_matched_pairs(rows, "distribution", "culling_mode", {"frustum_direct", "clustered_culling"},
+                                 {"input_digest", "expected_visible_count", "visible_ids_digest"});
+        } else if (experiment_id == "39_tiled_light_assignment") {
+            expect_matched_pairs(rows, "assignment_mode", "distribution", {"uniform_lights", "center_clustered"},
+                                 {"observed_total_overlaps", "candidate_tile_tests"});
+        } else if (experiment_id == "40_persistent_threads_work_queues") {
+            expect_matched_pairs(rows, "distribution", "scheduling_mode", {"static_partitioned", "persistent_queue"},
+                                 {"input_digest", "total_task_iterations"});
+        }
+
         for (const auto& row : rows) {
             SCOPED_TRACE(std::string(smoke_case.experiment_id) + ": " + row.at("variant").get<std::string>());
             EXPECT_EQ(row.at("experiment_id").get<std::string>(), smoke_case.experiment_id);
             EXPECT_TRUE(row.at("correctness_pass").get<bool>());
             const std::string notes = row.at("notes").get<std::string>();
-            const std::string_view experiment_id = smoke_case.experiment_id;
-            if (experiment_id == "22_prefix_sum_scan") {
+            if (experiment_id == "01_dispatch_basics") {
+                const auto dispatches = row.at("dispatch_count").get<uint64_t>();
+                ASSERT_GT(dispatches, 0U);
+                EXPECT_EQ(integer_note_value(notes, "inter_dispatch_dependencies"), dispatches - 1U);
+                EXPECT_EQ(note_value(notes, "gpu_time_scope"), "matched_dispatches_and_dependencies");
+            } else if (experiment_id == "22_prefix_sum_scan") {
                 expect_scan_export_contract(row, notes);
             } else if (experiment_id == "28_device_local_vs_host_visible_heap_placement") {
                 expect_heap_placement_export_contract(row, notes);
@@ -475,6 +673,10 @@ TEST(ExperimentSmokeTests, RunsRepresentativeExperimentMatrix) {
                 expect_frame_coherence_export_contract(row, notes);
             } else if (experiment_id == "38_frustum_vs_clustered_culling") {
                 expect_culling_export_contract(row, notes);
+            } else if (experiment_id == "39_tiled_light_assignment") {
+                EXPECT_EQ(integer_note_value(notes, "observed_total_overlaps"),
+                          integer_note_value(notes, "expected_total_overlaps"));
+                EXPECT_EQ(note_value(notes, "scene_pairing"), "whole_tile_translations");
             } else if (experiment_id == "40_persistent_threads_work_queues") {
                 expect_work_queue_export_contract(row, notes);
             } else if (experiment_id == "47_block_reorder_factorial") {

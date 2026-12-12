@@ -25,7 +25,7 @@ using ExperimentMetrics::compute_throughput_elements_per_second;
 
 constexpr const char* kExperimentId = "46_dependent_load_latency";
 constexpr uint32_t kWorkgroupSize = 256U;
-// Total dependent loads per invocation stays constant across chain variants:
+// Total table requests per invocation stay constant across chain variants:
 // chain_count * chain_steps == kTotalWalkSteps for every enabled variant.
 constexpr uint32_t kTotalWalkSteps = 64U;
 // CPU seed for the Fisher-Yates permutation uploaded as the pointer table.
@@ -35,7 +35,6 @@ constexpr uint32_t kMixMultiplier = 2654435761U;
 // Odd stride so the per-chain start indices do not collapse into the same
 // residues for power-of-two element counts.
 constexpr uint32_t kChainStartStride = 0x9E3779B1U;
-constexpr uint32_t kOutputSentinel = 0xDEADBEEFU;
 
 struct ChainVariantDescriptor {
     uint32_t chain_count;
@@ -130,13 +129,26 @@ void apply_permutation_walk_steps(const uint32_t* permutation, uint32_t element_
     }
 }
 
+// Permute the low byte within each block, then rotate blocks independently
+// for each resulting lane. Both maps are bijective for any multiple of 256.
+uint32_t permute_start_id(uint32_t index, uint32_t element_count) {
+    static_assert(kWorkgroupSize == 256U);
+    const uint32_t blocks = element_count / kWorkgroupSize;
+    const uint32_t block = index / kWorkgroupSize;
+    const uint32_t lane = ((index ^ block) * 73U) % kWorkgroupSize;
+    const uint32_t rotation = (lane * 0x9E3779B9U) >> 8U;
+    return (((block + rotation) % blocks) * kWorkgroupSize) + lane;
+}
+
 std::vector<uint32_t> build_reference_outputs(const std::vector<uint32_t>& walked, uint32_t element_count,
                                               uint32_t chain_count) {
-    std::vector<uint32_t> reference(element_count, kOutputSentinel);
+    std::vector<uint32_t> reference(element_count);
     for (uint32_t index = 0U; index < element_count; ++index) {
+        const uint32_t base = permute_start_id(index, element_count);
         uint32_t state = kMixOffsetBasis;
         for (uint32_t chain = 0U; chain < chain_count; ++chain) {
-            const uint32_t start = (index + (chain * kChainStartStride)) % element_count;
+            const uint32_t offset = (chain * kChainStartStride) % element_count;
+            const uint32_t start = (base + offset) % element_count;
             state = mix_chain_final(state, walked[start]);
         }
         state = mix_chain_final(state, index);
@@ -168,7 +180,8 @@ uint32_t determine_element_count(std::size_t max_buffer_bytes, uint32_t max_disp
     // copies. Each buffer stores `element_count` uint32 values.
     const uint64_t element_capacity = static_cast<uint64_t>(max_buffer_bytes) / sizeof(uint32_t);
     const uint64_t dispatch_capacity = static_cast<uint64_t>(max_dispatch_groups_x) * kWorkgroupSize;
-    const uint64_t capped = std::min(element_capacity, dispatch_capacity);
+    const uint64_t capped = std::min({element_capacity, dispatch_capacity,
+                                      static_cast<uint64_t>(std::numeric_limits<uint32_t>::max()) / sizeof(uint32_t)});
     const uint64_t rounded = capped - (capped % kWorkgroupSize);
     if (rounded < kWorkgroupSize) {
         return 0U;
@@ -198,7 +211,7 @@ VkDeviceSize compute_span_bytes(uint32_t element_count) {
 }
 
 uint64_t compute_round_trip_request_bytes(uint32_t element_count, uint32_t walk_total_steps) {
-    // Each walk step requests one 4-byte dependent load; the per-invocation
+    // Each walk step requests one 4-byte table load; the per-invocation
     // result write adds one 4-byte store. This is a shader-request estimate,
     // not measured external-memory traffic.
     return static_cast<uint64_t>(element_count) * (static_cast<uint64_t>(walk_total_steps) + 1U) * sizeof(uint32_t);
@@ -397,9 +410,13 @@ double run_table_upload_stage(VulkanContext& context, const BufferResources& buf
     });
 }
 
-double run_sentinel_refill_stage(VulkanContext& context, const BufferResources& buffers, VkDeviceSize bytes) {
+double run_sentinel_refill_stage(VulkanContext& context, const BufferResources& buffers,
+                                 const std::vector<uint32_t>& reference) {
     auto* staging_values = static_cast<uint32_t*>(buffers.staging_in_mapped_ptr);
-    std::fill_n(staging_values, static_cast<std::size_t>(bytes / sizeof(uint32_t)), kOutputSentinel);
+    std::ranges::transform(reference, staging_values, [](uint32_t value) {
+        return ~value;
+    });
+    const VkDeviceSize bytes = compute_span_bytes(static_cast<uint32_t>(reference.size()));
     return context.measure_gpu_time_ms([&](VkCommandBuffer command_buffer) {
         const VkBufferCopy copy_region{.srcOffset = 0U, .dstOffset = 0U, .size = bytes};
         vkCmdCopyBuffer(command_buffer, buffers.staging_in.buffer, buffers.output.buffer, 1U, &copy_region);
@@ -438,6 +455,7 @@ double run_readback_stage(VulkanContext& context, const BufferResources& buffers
 
         const VkBufferMemoryBarrier host_read_barrier{
             .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+            .pNext = nullptr,
             .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
             .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -453,12 +471,14 @@ double run_readback_stage(VulkanContext& context, const BufferResources& buffers
 
 void record_case_notes(std::string& notes, uint32_t element_count, uint32_t chain_count, uint32_t chain_steps,
                        uint32_t walk_total_steps, uint64_t request_bytes, uint64_t checksum, uint32_t table_span_bytes,
-                       uint64_t scratch_size_bytes, const BufferResources& buffers, bool correctness_pass,
-                       bool dispatch_ok) {
+                       uint64_t scratch_size_bytes, const BufferResources& buffers, bool correctness_pass) {
     append_note(notes, "element_count=" + std::to_string(element_count));
     append_note(notes, "chain_count=" + std::to_string(chain_count));
     append_note(notes, "chain_steps=" + std::to_string(chain_steps));
     append_note(notes, "walk_total_loads=" + std::to_string(walk_total_steps));
+    append_note(notes, "initial_loads_per_invocation=" + std::to_string(chain_count));
+    append_note(notes, "dependent_loads_per_invocation=" + std::to_string(walk_total_steps - chain_count));
+    append_note(notes, "chain_start_mapping=bijective_lane_block_permutation");
     append_note(notes, "chain_start_stride=" + std::to_string(kChainStartStride));
     append_note(notes, "permutation_seed=" + std::to_string(kPermutationSeed));
     append_note(notes, "local_size_x=" + std::to_string(kWorkgroupSize));
@@ -478,14 +498,11 @@ void record_case_notes(std::string& notes, uint32_t element_count, uint32_t chai
     append_note(notes, "timing_scope=dependent_chain_dispatch");
     append_note(notes, "sentinel_refill_outside_timed_dispatch=true");
     append_note(notes, "buffer_placement=device_local_staged");
-    append_note(notes, "walk_annotation=each_walk_step_loads_table_at_previous_result");
+    append_note(notes, "oracle=reference_complement_before_every_dispatch");
     append_note(notes, "chain_issue_order=interleaved_steps");
     append_note(notes, "chain_count_source=pipeline_specialization");
     append_note(notes, "chain_state_storage=explicit_scalars");
     append_note(notes, "result_checksum=" + std::to_string(checksum));
-    if (!dispatch_ok) {
-        append_note(notes, "dispatch_ms_non_finite");
-    }
     if (!correctness_pass) {
         append_note(notes, "correctness_mismatch");
     }
@@ -529,9 +546,16 @@ bool run_case(VulkanContext& context, const BenchmarkRunner& runner, const Pipel
     dispatch_samples.reserve(static_cast<std::size_t>(std::max(0, runner.timed_iterations())));
 
     for (int warmup = 0; warmup < runner.warmup_iterations(); ++warmup) {
-        run_sentinel_refill_stage(context, buffers, bytes);
+        if (!std::isfinite(run_sentinel_refill_stage(context, buffers, reference_outputs))) {
+            std::cerr << "[" << kExperimentId << "] Output refill failed during warmup.\n";
+            return false;
+        }
         const double dispatch_ms =
             run_dispatch_stage(context, pipeline_resources, element_count, max_dispatch_groups_x);
+        if (!std::isfinite(dispatch_ms)) {
+            std::cerr << "[" << kExperimentId << "] Warmup dispatch failed.\n";
+            return false;
+        }
         if (verbose_progress) {
             std::cout << "[" << kExperimentId << "] warmup " << (warmup + 1) << "/" << runner.warmup_iterations()
                       << " variant=" << descriptor.variant_name << ", element_count=" << element_count
@@ -541,24 +565,31 @@ bool run_case(VulkanContext& context, const BenchmarkRunner& runner, const Pipel
 
     for (int iteration = 0; iteration < runner.timed_iterations(); ++iteration) {
         const auto start = std::chrono::high_resolution_clock::now();
-        run_sentinel_refill_stage(context, buffers, bytes);
+        if (!std::isfinite(run_sentinel_refill_stage(context, buffers, reference_outputs))) {
+            std::cerr << "[" << kExperimentId << "] Output refill failed during a timed iteration.\n";
+            return false;
+        }
         const double dispatch_ms =
             run_dispatch_stage(context, pipeline_resources, element_count, max_dispatch_groups_x);
-        const double readback_ms = run_readback_stage(context, buffers, bytes);
+        if (!std::isfinite(dispatch_ms)) {
+            std::cerr << "[" << kExperimentId << "] Timed dispatch failed.\n";
+            return false;
+        }
+        if (!std::isfinite(run_readback_stage(context, buffers, bytes))) {
+            std::cerr << "[" << kExperimentId << "] Output readback failed.\n";
+            return false;
+        }
         const auto end = std::chrono::high_resolution_clock::now();
         const std::chrono::duration<double, std::milli> end_to_end_ms = end - start;
 
-        const bool dispatch_ok = std::isfinite(dispatch_ms);
-        const bool readback_ok = std::isfinite(readback_ms);
-        const bool correctness_pass =
-            dispatch_ok && readback_ok && validate_outputs(output_values, reference_outputs, element_count);
+        const bool correctness_pass = validate_outputs(output_values, reference_outputs, element_count);
         const uint64_t checksum = compute_output_checksum(output_values, element_count);
         output.all_points_correct = output.all_points_correct && correctness_pass;
         dispatch_samples.push_back(dispatch_ms);
 
         std::string notes;
         record_case_notes(notes, element_count, descriptor.chain_count, chain_steps, walk_total_steps, request_bytes,
-                          checksum, table_span_bytes, scratch_size_bytes, buffers, correctness_pass, dispatch_ok);
+                          checksum, table_span_bytes, scratch_size_bytes, buffers, correctness_pass);
 
         output.rows.push_back(BenchmarkMeasurementRow{
             .experiment_id = kExperimentId,
@@ -663,14 +694,18 @@ run_dependent_load_latency_experiment(VulkanContext& context, const BenchmarkRun
         if (!std::isfinite(upload_ms)) {
             std::cerr << "[" << kExperimentId << "] Pointer table upload produced a non-finite timing value.\n";
             output.all_points_correct = false;
-            continue;
+            break;
         }
         for (std::size_t variant_index = 0U; variant_index < kChainVariantDescriptors.size(); ++variant_index) {
             if (!run_case(context, runner, pipelines[variant_index], buffers, permutation.data(), element_count,
                           max_dispatch_groups_x, kChainVariantDescriptors[variant_index], config.scratch_size_bytes,
                           output, config.verbose_progress)) {
                 output.all_points_correct = false;
+                break;
             }
+        }
+        if (!output.all_points_correct) {
+            break;
         }
     }
 

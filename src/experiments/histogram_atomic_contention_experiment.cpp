@@ -26,6 +26,7 @@ constexpr const char* kExperimentId = "23_histogram_atomic_contention";
 constexpr uint32_t kWorkgroupSize = 256U;
 constexpr uint32_t kDispatchCount = 1U;
 constexpr uint32_t kBinCount = 256U;
+constexpr uint64_t kAtomicRmwBytes = 2U * sizeof(uint32_t);
 constexpr uint32_t kHotBin = 0U;
 constexpr uint32_t kHotProbabilityMilli = 900U;
 constexpr uint32_t kMixedHotsetCount = 8U;
@@ -168,7 +169,7 @@ uint32_t hotset_count(DistributionKind distribution_kind) {
 uint64_t compute_estimated_global_histogram_bytes(ImplementationKind implementation_kind,
                                                   const std::vector<uint32_t>& input_values) {
     if (implementation_kind == ImplementationKind::GlobalAtomics) {
-        return static_cast<uint64_t>(input_values.size()) * sizeof(uint32_t);
+        return static_cast<uint64_t>(input_values.size()) * kAtomicRmwBytes;
     }
 
     uint64_t nonzero_bin_flushes = 0U;
@@ -182,7 +183,7 @@ uint64_t compute_estimated_global_histogram_bytes(ImplementationKind implementat
         nonzero_bin_flushes += static_cast<uint64_t>(std::count(touched_bins.begin(), touched_bins.end(), true));
     }
 
-    return nonzero_bin_flushes * sizeof(uint32_t);
+    return nonzero_bin_flushes * kAtomicRmwBytes;
 }
 
 double compute_effective_gbps(uint32_t sample_count, uint64_t estimated_global_histogram_bytes, double dispatch_ms) {
@@ -448,6 +449,10 @@ void record_case_notes(std::string& notes, ImplementationKind implementation_kin
     append_note(notes, "histogram_span_bytes=" + std::to_string(histogram_span_bytes));
     append_note(notes,
                 "scratch_size_bytes=" + std::to_string(static_cast<unsigned long long>(config.max_buffer_bytes)));
+    append_note(notes, "gbps_basis=estimated_source_level_storage_buffer_bytes");
+    append_note(notes, "traffic_model=source_storage_buffer_operations_not_physical_dram");
+    append_note(notes, "atomic_rmw_model_bytes=" + std::to_string(kAtomicRmwBytes));
+    append_note(notes, "global_atomic_count=" + std::to_string(estimated_global_histogram_bytes / kAtomicRmwBytes));
     append_note(notes, "estimated_global_input_bytes=" + std::to_string(estimated_global_input_bytes));
     append_note(notes, "estimated_global_histogram_bytes=" + std::to_string(estimated_global_histogram_bytes));
     append_note(notes, "estimated_global_total_bytes=" +

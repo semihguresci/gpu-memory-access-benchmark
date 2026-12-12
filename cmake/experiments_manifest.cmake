@@ -28,6 +28,19 @@ foreach(_index RANGE ${_experiment_last_index})
     string(JSON _local_y GET "${_experiment_manifest_json}" experiments ${_index} required_local_size 1)
     string(JSON _local_z GET "${_experiment_manifest_json}" experiments ${_index} required_local_size 2)
     string(JSON _shared_bytes GET "${_experiment_manifest_json}" experiments ${_index} required_shared_memory_bytes)
+    # Keep the native smoke workload small, independently of collection sizes.
+    string(JSON _default_bytes ERROR_VARIABLE _missing GET "${_experiment_manifest_json}" experiments ${_index} native_default_bytes)
+    if(_missing)
+        set(_default_bytes 4194304)
+    endif()
+    string(JSON _minimum_bytes ERROR_VARIABLE _missing GET "${_experiment_manifest_json}" experiments ${_index} minimum_scratch_bytes)
+    if(_missing)
+        set(_minimum_bytes 1)
+    endif()
+    if(NOT _default_bytes MATCHES "^[1-9][0-9]*$" OR NOT _minimum_bytes MATCHES "^[1-9][0-9]*$"
+       OR _default_bytes LESS _minimum_bytes)
+        message(FATAL_ERROR "Invalid scratch requirements for '${_experiment_id}'")
+    endif()
 
     if(_experiment_id STREQUAL "" OR _display_name STREQUAL "" OR _category STREQUAL "" OR _adapter_symbol STREQUAL "")
         message(FATAL_ERROR "Experiment manifest entry ${_index} is missing required registry fields.")
@@ -43,7 +56,7 @@ foreach(_index RANGE ${_experiment_last_index})
     endif()
 
     list(APPEND EXPERIMENT_MANIFEST_ENTRIES
-        "${_experiment_id}|${_display_name}|${_category}|${_adapter_symbol}|${_enabled_literal}|${_local_x}|${_local_y}|${_local_z}|${_shared_bytes}"
+        "${_experiment_id}|${_display_name}|${_category}|${_adapter_symbol}|${_enabled_literal}|${_local_x}|${_local_y}|${_local_z}|${_shared_bytes}|${_default_bytes}|${_minimum_bytes}"
     )
     list(APPEND EXPERIMENT_SOURCE_FILES "${CMAKE_SOURCE_DIR}/${_source_path}")
     list(APPEND EXPERIMENT_ADAPTER_SOURCE_FILES "${CMAKE_SOURCE_DIR}/${_adapter_source_path}")

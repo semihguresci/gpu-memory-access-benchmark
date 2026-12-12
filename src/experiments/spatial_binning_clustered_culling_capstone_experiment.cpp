@@ -27,6 +27,7 @@ constexpr const char* kExperimentId = "25_spatial_binning_clustered_culling_caps
 constexpr uint32_t kWorkgroupSize = 256U;
 constexpr uint32_t kDispatchCount = 1U;
 constexpr uint32_t kBinCount = 64U;
+constexpr uint64_t kAtomicRmwBytes = 2U * sizeof(uint32_t);
 constexpr uint32_t kTargetEntityCount = 8388608U;
 constexpr uint32_t kMinimumEntityCount = kWorkgroupSize;
 constexpr uint32_t kDenseActiveBins = 8U;
@@ -308,7 +309,7 @@ PreparedCaseData prepare_case_data(StrategyKind strategy_kind, DistributionKind 
 
 uint64_t compute_estimated_global_traffic_bytes(uint32_t entity_count) {
     const uint64_t input_bytes = static_cast<uint64_t>(entity_count) * sizeof(SpatialPointRecord);
-    const uint64_t counter_atomic_bytes = static_cast<uint64_t>(entity_count) * sizeof(uint32_t);
+    const uint64_t counter_atomic_bytes = static_cast<uint64_t>(entity_count) * kAtomicRmwBytes;
     const uint64_t output_bytes = static_cast<uint64_t>(entity_count) * sizeof(uint32_t);
     return input_bytes + counter_atomic_bytes + output_bytes;
 }
@@ -585,6 +586,10 @@ void record_case_notes(std::string& notes, StrategyKind strategy_kind, Distribut
     append_note(notes, "bin_list_span_bytes=" + std::to_string(compute_bin_list_span_bytes(entity_count)));
     append_note(notes,
                 "scratch_size_bytes=" + std::to_string(static_cast<unsigned long long>(config.max_buffer_bytes)));
+    append_note(notes, "gbps_basis=estimated_source_level_storage_buffer_bytes");
+    append_note(notes, "traffic_model=source_storage_buffer_operations_not_physical_dram");
+    append_note(notes, "atomic_rmw_model_bytes=" + std::to_string(kAtomicRmwBytes));
+    append_note(notes, "global_atomic_count=" + std::to_string(entity_count));
     append_note(notes,
                 "estimated_global_total_bytes=" + std::to_string(compute_estimated_global_traffic_bytes(entity_count)));
     append_note(notes, "validation_mode=per_bin_sorted_entity_ids");

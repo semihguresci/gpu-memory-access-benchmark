@@ -13,7 +13,8 @@
 
 ## 4. Method
 - Use a deterministic 1D write kernel and a no-op control path.
-- Sweep problem size and dispatch count while keeping timing and synchronization policy fixed.
+- Bind the same descriptor set, layout and push constants on both paths. Record the same write-after-write barriers between dispatches and a compute-to-transfer dependency after the last dispatch.
+- Compare the cost of the two kernels under this synchronization policy. Barrier execution can still cost more when there are actual writes to complete.
 
 ## 5. Outputs
 - Median GPU dispatch time.

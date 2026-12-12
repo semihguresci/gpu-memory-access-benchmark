@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <limits>
+#include <numeric>
 
 namespace ScalarTypeWidthUtils {
 
@@ -22,6 +24,25 @@ uint32_t storage_units_for_variant(WidthVariant variant, uint32_t elements) {
 
 VkDeviceSize buffer_size_for_variant(WidthVariant variant, uint32_t elements) {
     return static_cast<VkDeviceSize>(storage_units_for_variant(variant, elements)) * sizeof(uint32_t);
+}
+
+uint32_t max_elements_for_budget(VkDeviceSize total_budget_bytes) {
+    uint32_t low = 0U;
+    uint32_t high = std::numeric_limits<uint32_t>::max();
+    while (low < high) {
+        const uint32_t mid = std::midpoint(high, low);
+        const VkDeviceSize resident_bytes = buffer_size_for_variant(WidthVariant::kFp32, mid) +
+                                            buffer_size_for_variant(WidthVariant::kFp16Storage, mid) +
+                                            buffer_size_for_variant(WidthVariant::kU32, mid) +
+                                            buffer_size_for_variant(WidthVariant::kU16, mid) +
+                                            buffer_size_for_variant(WidthVariant::kU8, mid);
+        if (resident_bytes <= total_budget_bytes) {
+            low = mid;
+        } else {
+            high = mid - 1U;
+        }
+    }
+    return low;
 }
 
 double storage_bytes_per_element(WidthVariant variant) {
@@ -67,37 +88,31 @@ uint16_t float_to_half_bits(float value) {
         return static_cast<uint16_t>(sign | 0x7E00U);
     }
 
-    int32_t adjusted_exponent = static_cast<int32_t>(exponent) - 127 + 15;
-    if (adjusted_exponent >= 0x1FU) {
+    const int32_t adjusted_exponent = static_cast<int32_t>(exponent) - 127 + 15;
+    if (adjusted_exponent >= 31) {
         return static_cast<uint16_t>(sign | 0x7C00U);
     }
+    if (adjusted_exponent < -10) {
+        return static_cast<uint16_t>(sign);
+    }
 
+    // Include the implicit leading bit for subnormals. Round once, allowing
+    // a carry from the significand into the exponent at either boundary.
+    uint32_t shift = 13U;
+    uint32_t magnitude = 0U;
     if (adjusted_exponent <= 0) {
-        if (adjusted_exponent < -10) {
-            return static_cast<uint16_t>(sign);
-        }
-
         mantissa |= 0x00800000U;
-        const uint32_t shift = static_cast<uint32_t>(1 - adjusted_exponent);
-        uint32_t half_mantissa = mantissa >> shift;
-        if ((half_mantissa & 0x00001000U) != 0U) {
-            half_mantissa += 0x00002000U;
-        }
-        return static_cast<uint16_t>(sign | (half_mantissa >> 13U));
+        shift = static_cast<uint32_t>(14 - adjusted_exponent);
+    } else {
+        magnitude = static_cast<uint32_t>(adjusted_exponent) << 10U;
     }
-
-    if ((mantissa & 0x00001000U) != 0U) {
-        mantissa += 0x00002000U;
-        if ((mantissa & 0x00800000U) != 0U) {
-            mantissa = 0U;
-            ++adjusted_exponent;
-            if (adjusted_exponent >= 0x1F) {
-                return static_cast<uint16_t>(sign | 0x7C00U);
-            }
-        }
+    magnitude |= mantissa >> shift;
+    const uint32_t remainder = mantissa & ((1U << shift) - 1U);
+    const uint32_t halfway = 1U << (shift - 1U);
+    if (remainder > halfway || (remainder == halfway && (magnitude & 1U) != 0U)) {
+        ++magnitude;
     }
-
-    return static_cast<uint16_t>(sign | (static_cast<uint32_t>(adjusted_exponent) << 10U) | (mantissa >> 13U));
+    return static_cast<uint16_t>(sign | magnitude);
 }
 
 float half_bits_to_float(uint16_t bits) {

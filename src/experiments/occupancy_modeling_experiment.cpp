@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <ranges>
 #include <string>
 #include <utility>
 #include <vector>
@@ -24,6 +25,7 @@ using ExperimentMetrics::compute_throughput_elements_per_second;
 constexpr const char* kExperimentId = "35_occupancy_modeling";
 constexpr uint32_t kWorkgroupSize = 256U;
 constexpr uint32_t kDispatchCount = 1U;
+constexpr uint32_t kLiveBufferCount = 4U;
 
 constexpr std::array<uint32_t, 6> kCandidateProblemSizes = {
     655360U, 2621440U, 10485760U, 41943040U, 167772160U, 335544320U,
@@ -57,6 +59,8 @@ static_assert(sizeof(PushConstants) == sizeof(uint32_t));
 struct BufferResources {
     BufferResource input_buffer{};
     BufferResource output_buffer{};
+    BufferResource device_input{};
+    BufferResource device_output{};
     void* input_mapped_ptr = nullptr;
     void* output_mapped_ptr = nullptr;
 };
@@ -88,36 +92,28 @@ VkDeviceSize compute_buffer_span_bytes(uint32_t element_count) {
 bool create_buffer_resources(VulkanContext& context, uint32_t max_problem_size, BufferResources& out_resources) {
     const VkDeviceSize span = compute_buffer_span_bytes(max_problem_size);
 
-    if (!create_buffer_resource(context.physical_device(), context.device(), span, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                                out_resources.input_buffer)) {
-        std::cerr << "[" << kExperimentId << "] Failed to create input buffer.\n";
+    constexpr VkMemoryPropertyFlags kHostMemory =
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    constexpr VkBufferUsageFlags kUpload = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    constexpr VkBufferUsageFlags kDownload = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    constexpr VkBufferUsageFlags kBidirectional = kUpload | kDownload;
+    const VkPhysicalDevice physical_device = context.physical_device();
+    const VkDevice device = context.device();
+    // The host output supplies the complement on upload and receives the result on readback.
+    if (!create_buffer_resource(physical_device, device, span, kUpload, kHostMemory, out_resources.input_buffer) ||
+        !create_buffer_resource(physical_device, device, span, kBidirectional, kHostMemory,
+                                out_resources.output_buffer) ||
+        !create_buffer_resource(physical_device, device, span, kDownload, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                out_resources.device_input) ||
+        !create_buffer_resource(physical_device, device, span, kBidirectional, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                out_resources.device_output)) {
+        std::cerr << "[" << kExperimentId << "] Failed to allocate direct and staged buffers.\n";
         return false;
     }
-    if (!create_buffer_resource(context.physical_device(), context.device(), span, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                                out_resources.output_buffer)) {
-        std::cerr << "[" << kExperimentId << "] Failed to create output buffer.\n";
-        destroy_buffer_resource(context.device(), out_resources.input_buffer);
-        return false;
-    }
-    if (!map_buffer_memory(context, out_resources.input_buffer, "occupancy modeling input buffer",
-                           out_resources.input_mapped_ptr)) {
-        destroy_buffer_resource(context.device(), out_resources.output_buffer);
-        destroy_buffer_resource(context.device(), out_resources.input_buffer);
-        return false;
-    }
-    if (!map_buffer_memory(context, out_resources.output_buffer, "occupancy modeling output buffer",
-                           out_resources.output_mapped_ptr)) {
-        if (out_resources.input_buffer.memory != VK_NULL_HANDLE) {
-            vkUnmapMemory(context.device(), out_resources.input_buffer.memory);
-            out_resources.input_mapped_ptr = nullptr;
-        }
-        destroy_buffer_resource(context.device(), out_resources.output_buffer);
-        destroy_buffer_resource(context.device(), out_resources.input_buffer);
-        return false;
-    }
-    return true;
+    return map_buffer_memory(context, out_resources.input_buffer, "occupancy modeling input buffer",
+                             out_resources.input_mapped_ptr) &&
+           map_buffer_memory(context, out_resources.output_buffer, "occupancy modeling output buffer",
+                             out_resources.output_mapped_ptr);
 }
 
 void destroy_buffer_resources(VulkanContext& context, BufferResources& resources) {
@@ -129,13 +125,16 @@ void destroy_buffer_resources(VulkanContext& context, BufferResources& resources
         vkUnmapMemory(context.device(), resources.input_buffer.memory);
         resources.input_mapped_ptr = nullptr;
     }
+    destroy_buffer_resource(context.device(), resources.device_output);
+    destroy_buffer_resource(context.device(), resources.device_input);
     destroy_buffer_resource(context.device(), resources.output_buffer);
     destroy_buffer_resource(context.device(), resources.input_buffer);
 }
 
-void update_descriptor_set(VulkanContext& context, const BufferResources& buffers, VkDescriptorSet descriptor_set) {
-    const VkDescriptorBufferInfo input_info{buffers.input_buffer.buffer, 0U, buffers.input_buffer.size};
-    const VkDescriptorBufferInfo output_info{buffers.output_buffer.buffer, 0U, buffers.output_buffer.size};
+void update_descriptor_set(VulkanContext& context, const BufferResource& input, const BufferResource& output,
+                           VkDescriptorSet descriptor_set) {
+    const VkDescriptorBufferInfo input_info{.buffer = input.buffer, .offset = 0U, .range = input.size};
+    const VkDescriptorBufferInfo output_info{.buffer = output.buffer, .offset = 0U, .range = output.size};
     // Shader binding contract:
     //   0 -> canonical input stream shared by every occupancy variant
     //   1 -> one transformed uint per logical element
@@ -144,7 +143,7 @@ void update_descriptor_set(VulkanContext& context, const BufferResources& buffer
         {{0U, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, input_info}, {1U, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, output_info}});
 }
 
-bool create_pipeline_resources(VulkanContext& context, const std::string& shader_path, const BufferResources& buffers,
+bool create_pipeline_resources(VulkanContext& context, const std::string& shader_path,
                                PipelineResources& out_resources) {
     if (!VulkanComputeUtils::load_shader_module_from_file(context.device(), shader_path, out_resources.shader_module)) {
         std::cerr << "[" << kExperimentId << "] Failed to load shader: " << shader_path << "\n";
@@ -173,8 +172,6 @@ bool create_pipeline_resources(VulkanContext& context, const std::string& shader
         std::cerr << "[" << kExperimentId << "] Failed to allocate descriptor set.\n";
         return false;
     }
-
-    update_descriptor_set(context, buffers, out_resources.descriptor_set);
 
     const std::vector<VkPushConstantRange> pc_ranges = {
         {VK_SHADER_STAGE_COMPUTE_BIT, 0U, static_cast<uint32_t>(sizeof(PushConstants))}};
@@ -217,7 +214,29 @@ void destroy_pipeline_resources(VulkanContext& context, PipelineResources& resou
     resources.descriptor_set = VK_NULL_HANDLE;
 }
 
-double run_dispatch(VulkanContext& context, const PipelineResources& pipeline_resources, uint32_t element_count) {
+bool prepare_device_buffers(VulkanContext& context, const BufferResources& buffers, VkDeviceSize span) {
+    const VkBufferCopy region{.srcOffset = 0U, .dstOffset = 0U, .size = span};
+    const double upload_ms = context.measure_gpu_time_ms([&](VkCommandBuffer cmd) {
+        vkCmdCopyBuffer(cmd, buffers.input_buffer.buffer, buffers.device_input.buffer, 1U, &region);
+        vkCmdCopyBuffer(cmd, buffers.output_buffer.buffer, buffers.device_output.buffer, 1U, &region);
+        VulkanComputeUtils::record_transfer_write_to_compute_read_write_barrier(cmd, buffers.device_input.buffer, span);
+        VulkanComputeUtils::record_transfer_write_to_compute_read_write_barrier(cmd, buffers.device_output.buffer,
+                                                                                span);
+    });
+    return std::isfinite(upload_ms);
+}
+
+bool read_device_output(VulkanContext& context, const BufferResources& buffers, VkDeviceSize span) {
+    const VkBufferCopy region{.srcOffset = 0U, .dstOffset = 0U, .size = span};
+    const double readback_ms = context.measure_gpu_time_ms([&](VkCommandBuffer cmd) {
+        vkCmdCopyBuffer(cmd, buffers.device_output.buffer, buffers.output_buffer.buffer, 1U, &region);
+        VulkanComputeUtils::record_transfer_write_to_host_read_barrier(cmd, buffers.output_buffer.buffer, span);
+    });
+    return std::isfinite(readback_ms);
+}
+
+double run_dispatch(VulkanContext& context, const PipelineResources& pipeline_resources, uint32_t element_count,
+                    const BufferResource& destination, bool staged) {
     const uint32_t group_count_x = VulkanComputeUtils::compute_group_count_1d(element_count, kWorkgroupSize);
     if (group_count_x == 0U) {
         return std::numeric_limits<double>::quiet_NaN();
@@ -232,24 +251,19 @@ double run_dispatch(VulkanContext& context, const PipelineResources& pipeline_re
         vkCmdPushConstants(command_buffer, pipeline_resources.pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0U,
                            static_cast<uint32_t>(sizeof(push_constants)), &push_constants);
         vkCmdDispatch(command_buffer, group_count_x, 1U, 1U);
-        VulkanComputeUtils::record_compute_write_to_host_read_barrier(command_buffer);
+        const VkDeviceSize span = compute_buffer_span_bytes(element_count);
+        if (staged) {
+            VulkanComputeUtils::record_compute_write_to_transfer_read_barrier(command_buffer, destination.buffer, span);
+        } else {
+            VulkanComputeUtils::record_compute_write_to_host_read_barrier(command_buffer, destination.buffer, span);
+        }
     });
 }
 
-void record_case_notes(std::string& notes, const VariantDescriptor& descriptor, uint32_t element_count,
-                       bool correctness_pass, bool dispatch_ok) {
-    append_note(notes, std::string("variant=") + descriptor.variant_name);
-    append_note(notes, "element_count=" + std::to_string(element_count));
-    append_note(notes, "local_size_x=" + std::to_string(kWorkgroupSize));
-    append_note(notes, "group_count_x=" +
-                           std::to_string(VulkanComputeUtils::compute_group_count_1d(element_count, kWorkgroupSize)));
-    append_note(notes, "smem_bytes_per_workgroup=" + std::to_string(descriptor.smem_bytes));
-    if (!dispatch_ok) {
-        append_note(notes, "dispatch_ms_non_finite");
-    }
-    if (!correctness_pass) {
-        append_note(notes, "correctness_mismatch");
-    }
+void append_allocation_notes(std::string& notes, const std::string& label, const BufferResource& buffer) {
+    append_note(notes, label + "_memory_type_index=" + std::to_string(buffer.memory_type_index));
+    append_note(notes, label + "_heap_index=" + std::to_string(buffer.heap_index));
+    append_note(notes, label + "_memory_property_flags=" + std::to_string(buffer.memory_properties));
 }
 
 // CPU reference implementation matching the logical kernel shared by all three
@@ -297,7 +311,12 @@ void poison_output(uint32_t* output_values, const std::vector<uint32_t>& referen
 
 bool run_case(VulkanContext& context, const BenchmarkRunner& runner, const BufferResources& buffers,
               const PipelineResources& pipeline_resources, const VariantDescriptor& descriptor, uint32_t element_count,
-              OccupancyModelingExperimentOutput& output, bool verbose_progress) {
+              bool staged, const OccupancyModelingExperimentConfig& config, OccupancyModelingExperimentOutput& output) {
+    const BufferResource& source = staged ? buffers.device_input : buffers.input_buffer;
+    const BufferResource& destination = staged ? buffers.device_output : buffers.output_buffer;
+    const std::string variant = std::string(descriptor.variant_name) + (staged ? "_staged" : "");
+    // Previous submissions have completed before this case repoints the descriptor set.
+    update_descriptor_set(context, source, destination, pipeline_resources.descriptor_set);
     auto* input_values = static_cast<uint32_t*>(buffers.input_mapped_ptr);
     auto* output_values = static_cast<uint32_t*>(buffers.output_mapped_ptr);
     if (input_values == nullptr) {
@@ -318,44 +337,72 @@ bool run_case(VulkanContext& context, const BenchmarkRunner& runner, const Buffe
     std::vector<double> dispatch_samples;
     dispatch_samples.reserve(static_cast<std::size_t>(std::max(0, runner.timed_iterations())));
 
-    for (int warmup = 0; warmup < runner.warmup_iterations(); ++warmup) {
-        poison_output(output_values, reference_output);
-        const double ms = run_dispatch(context, pipeline_resources, element_count);
-        if (verbose_progress) {
-            const bool dispatch_ok = std::isfinite(ms);
-            const bool correctness_pass = dispatch_ok && validate_output(output_values, reference_output);
-            std::cout << "[" << kExperimentId << "] warmup " << (warmup + 1) << "/" << runner.warmup_iterations()
-                      << " variant=" << descriptor.variant_name << " n=" << element_count << " ms=" << ms
-                      << " correct=" << (correctness_pass ? "pass" : "fail") << "\n";
-        }
+    const VkDeviceSize span = compute_buffer_span_bytes(element_count);
+    std::string case_notes;
+    append_note(case_notes, "variant=" + variant);
+    append_note(case_notes, staged ? "placement=device_local_staged" : "placement=host_visible_direct");
+    append_note(case_notes, staged ? "gpu_time_scope=kernel_work_and_transfer_visibility_dependency"
+                                   : "gpu_time_scope=kernel_work_and_host_visibility_dependency");
+    append_note(case_notes, "oracle=reference_complement_before_every_dispatch");
+    append_note(case_notes, "output_reset_outside_gpu_timing=true");
+    append_note(case_notes, "transfer_copies_in_gpu_timing=false");
+    append_note(case_notes, "gbps_basis=kernel_input_and_output_payload");
+    append_note(case_notes, "element_count=" + std::to_string(element_count));
+    append_note(case_notes, "local_size_x=" + std::to_string(kWorkgroupSize));
+    append_note(case_notes, "group_count_x=" + std::to_string(VulkanComputeUtils::compute_group_count_1d(
+                                                   element_count, kWorkgroupSize)));
+    append_note(case_notes, "smem_bytes_per_workgroup=" + std::to_string(descriptor.smem_bytes));
+    append_note(case_notes, "live_buffer_count=" + std::to_string(kLiveBufferCount));
+    append_note(case_notes, "live_payload_bytes=" + std::to_string(source.size * kLiveBufferCount));
+    if (config.scratch_size_bytes != 0U) {
+        append_note(case_notes, "scratch_size_bytes=" + std::to_string(config.scratch_size_bytes));
+    }
+    append_allocation_notes(case_notes, "input", source);
+    append_allocation_notes(case_notes, "output", destination);
+    if (staged) {
+        append_allocation_notes(case_notes, "staging_input", buffers.input_buffer);
+        append_allocation_notes(case_notes, "staging_output", buffers.output_buffer);
     }
 
-    for (int iteration = 0; iteration < runner.timed_iterations(); ++iteration) {
-        const auto start = std::chrono::high_resolution_clock::now();
+    for (int iteration = -std::max(0, runner.warmup_iterations()); iteration < runner.timed_iterations(); ++iteration) {
+        const auto start = std::chrono::steady_clock::now();
         poison_output(output_values, reference_output);
-        const double dispatch_ms = run_dispatch(context, pipeline_resources, element_count);
-        const auto end = std::chrono::high_resolution_clock::now();
-        const std::chrono::duration<double, std::milli> e2e_ms = end - start;
+        if (staged && !prepare_device_buffers(context, buffers, span)) {
+            std::cerr << "[" << kExperimentId << "] Upload failed for " << variant << ".\n";
+            return false;
+        }
+        const double dispatch_ms = run_dispatch(context, pipeline_resources, element_count, destination, staged);
+        if (!std::isfinite(dispatch_ms)) {
+            std::cerr << "[" << kExperimentId << "] Dispatch failed for " << variant << ".\n";
+            return false;
+        }
+        if (staged && !read_device_output(context, buffers, span)) {
+            std::cerr << "[" << kExperimentId << "] Readback failed for " << variant << ".\n";
+            return false;
+        }
+        const std::chrono::duration<double, std::milli> e2e_ms = std::chrono::steady_clock::now() - start;
 
-        const bool dispatch_ok = std::isfinite(dispatch_ms);
-        const bool correctness_pass = dispatch_ok && validate_output(output_values, reference_output);
-        output.all_points_correct = output.all_points_correct && correctness_pass;
-        dispatch_samples.push_back(dispatch_ms);
-
-        if (dispatch_ok && !correctness_pass) {
-            std::cerr << "[" << kExperimentId << "] Correctness check failed for variant=" << descriptor.variant_name
+        const bool correctness_pass = validate_output(output_values, reference_output);
+        if (!correctness_pass) {
+            output.all_points_correct = false;
+            std::cerr << "[" << kExperimentId << "] Correctness check failed for variant=" << variant
                       << " n=" << element_count << " iteration=" << iteration << "\n";
         }
-
-        std::string notes;
-        append_note(notes, "gpu_time_scope=kernel_work_and_host_visibility_dependency");
-        append_note(notes, "oracle=reference_complement_before_every_dispatch");
-        append_note(notes, "output_reset_outside_gpu_timing=true");
-        record_case_notes(notes, descriptor, element_count, correctness_pass, dispatch_ok);
-
+        if (iteration < 0) {
+            if (config.verbose_progress) {
+                std::cout << "[" << kExperimentId << "] warmup variant=" << variant << " n=" << element_count
+                          << " ms=" << dispatch_ms << "\n";
+            }
+            continue;
+        }
+        dispatch_samples.push_back(dispatch_ms);
+        std::string notes = case_notes;
+        if (!correctness_pass) {
+            append_note(notes, "correctness_mismatch");
+        }
         output.rows.push_back(BenchmarkMeasurementRow{
             .experiment_id = kExperimentId,
-            .variant = descriptor.variant_name,
+            .variant = variant,
             .problem_size = element_count,
             .dispatch_count = kDispatchCount,
             .iteration = iteration,
@@ -369,8 +416,7 @@ bool run_case(VulkanContext& context, const BenchmarkRunner& runner, const Buffe
     }
 
     output.summary_results.push_back(BenchmarkRunner::summarize_samples(
-        std::string(kExperimentId) + "_" + descriptor.variant_name + "_elements_" + std::to_string(element_count),
-        dispatch_samples));
+        std::string(kExperimentId) + "_" + variant + "_elements_" + std::to_string(element_count), dispatch_samples));
     return true;
 }
 
@@ -429,8 +475,13 @@ OccupancyModelingExperimentOutput run_occupancy_modeling_experiment(VulkanContex
     VkPhysicalDeviceProperties device_props{};
     vkGetPhysicalDeviceProperties(context.physical_device(), &device_props);
 
+    std::size_t per_buffer_budget = config.max_buffer_bytes;
+    if (config.scratch_size_bytes != 0U) {
+        const std::size_t share = config.scratch_size_bytes / kLiveBufferCount;
+        per_buffer_budget = config.max_buffer_bytes == 0U ? share : std::min(config.max_buffer_bytes, share);
+    }
     const std::vector<uint32_t> problem_sizes =
-        build_problem_sizes(config.max_buffer_bytes, device_props.limits.maxComputeWorkGroupCount[0]);
+        build_problem_sizes(per_buffer_budget, device_props.limits.maxComputeWorkGroupCount[0]);
     if (problem_sizes.empty()) {
         std::cerr << "[" << kExperimentId << "] Scratch budget too small for occupancy modeling experiment.\n";
         output.all_points_correct = false;
@@ -446,28 +497,25 @@ OccupancyModelingExperimentOutput run_occupancy_modeling_experiment(VulkanContex
     }
 
     std::array<PipelineResources, kVariantDescriptors.size()> pipeline_resources{};
+    bool success = true;
     for (std::size_t index = 0; index < kVariantDescriptors.size(); ++index) {
-        if (!create_pipeline_resources(context, shader_paths[index], buffers, pipeline_resources[index])) {
-            for (PipelineResources& resources : pipeline_resources) {
-                destroy_pipeline_resources(context, resources);
-            }
-            destroy_buffer_resources(context, buffers);
-            output.all_points_correct = false;
-            return output;
+        if (!create_pipeline_resources(context, shader_paths[index], pipeline_resources[index])) {
+            success = false;
+            break;
         }
     }
 
     for (const uint32_t problem_size : problem_sizes) {
-        for (std::size_t index = 0; index < kVariantDescriptors.size(); ++index) {
-            if (!run_case(context, runner, buffers, pipeline_resources[index], kVariantDescriptors[index], problem_size,
-                          output, config.verbose_progress)) {
-                output.all_points_correct = false;
+        for (const bool staged : {false, true}) {
+            for (std::size_t index = 0; success && index < kVariantDescriptors.size(); ++index) {
+                success = run_case(context, runner, buffers, pipeline_resources[index], kVariantDescriptors[index],
+                                   problem_size, staged, config, output);
             }
         }
     }
-
-    for (PipelineResources& resources : pipeline_resources) {
-        destroy_pipeline_resources(context, resources);
+    output.all_points_correct = output.all_points_correct && success;
+    for (auto& pipeline : std::views::reverse(pipeline_resources)) {
+        destroy_pipeline_resources(context, pipeline);
     }
     destroy_buffer_resources(context, buffers);
     return output;

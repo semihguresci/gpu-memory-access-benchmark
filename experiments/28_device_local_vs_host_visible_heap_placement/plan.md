@@ -13,7 +13,9 @@
 
 ## 4. Method
 - Run the same copy-style kernel for both placements.
-- Record `upload_ms`, `chain_ms` (the K-kernel group duration including inter-dispatch barriers), `readback_ms`, and `end_to_end_ms` for the same logical payload. Base rows keep the historical `dispatch_ms` key equal to the single-kernel chain duration.
+- Record `upload_ms`, `dispatch_ms` (the K-kernel group duration including inter-dispatch barriers), `readback_ms`, and `end_to_end_ms` for the same logical payload. The summary calls the median group duration `chain_ms_median`.
+- XOR every input word with an iteration counter, including warmups, and record it as `input_epoch`. Direct and staged runs use matching counters at each K. The transform is bijective at each index, so even one stale word from the preceding iteration fails validation.
+- Initialize the host destination to the bitwise complement of the expected result. The host writes and validation are outside GPU timing and inside the harness wall clock. This setup may affect cache state. The staged path retains the single measured upload and readback per group.
 - Repeated identical kernels write the same output region; every reuse row therefore records `inter_dispatch_dependencies = K - 1` and a write-after-write barrier between consecutive dispatches inside the timed chain. Identical rewrites cannot prove each repetition executed; the ordered barrier chain establishes the dependency, and row notes document this scope.
 - All K kernels in a group share one CPU fill and one readback per timed iteration, then per-iteration validation; the analysis derives per-kernel cost from the `K = 1..64` medians rather than one-to-one notes.
 - Budget all six simultaneously allocated buffers. Per-buffer payload is at most one sixth of the CLI scratch budget; notes distinguish all six live allocations from the two buffers active in direct access and four active in staging.
@@ -24,7 +26,7 @@
 - Median summed GPU path time by placement and reuse group, with upload/chain/readback stage times in row notes.
 - End-to-end time by placement and reuse group.
 - Useful kernel payload GB/s over the summed GPU path time. This counts K input and output word pairs per element-kernel rather than physical bus traffic.
-- Reuse-amortization table: GPU path per kernel for staged (amortized) versus direct at each K, plus the measured staged/direct ratio locating the crossover.
+- The amortization table and chart include K=1, 2, 4, 16, and 64. Compare the GPU path per kernel and the staged/direct ratio at matched kernel counts to locate the crossover.
 
 ## 6. Interpretation
 - Faster dispatch on device-local buffers does not automatically mean faster end-to-end runtime.

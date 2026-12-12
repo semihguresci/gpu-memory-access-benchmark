@@ -96,6 +96,13 @@ def _load_frame(input_path: Path) -> tuple[pd.DataFrame, dict]:
         frame["correctness_pass"] = False
 
     note_maps = frame["notes"].apply(_parse_notes_field)
+    for key in ("gbps_basis", "traffic_model", "atomic_rmw_model_bytes"):
+        frame[key] = note_maps.map(lambda notes: notes.get(key, "legacy_unreported"))
+        if frame[key].nunique() != 1:
+            raise ValueError(f"Inconsistent {key} within this run.")
+    frame["global_atomic_count"] = pd.to_numeric(
+        note_maps.map(lambda notes: notes.get("global_atomic_count"))
+    ).astype("Int64")
     for column_name, note_key in [
         ("implementation", "implementation"),
         ("distribution", "distribution"),
@@ -208,6 +215,10 @@ def _build_summary(frame: pd.DataFrame) -> pd.DataFrame:
             estimated_global_input_bytes=("estimated_global_input_bytes", "first"),
             estimated_global_histogram_bytes=("estimated_global_histogram_bytes", "first"),
             estimated_global_total_bytes=("estimated_global_total_bytes", "first"),
+            gbps_basis=("gbps_basis", "first"),
+            traffic_model=("traffic_model", "first"),
+            atomic_rmw_model_bytes=("atomic_rmw_model_bytes", "first"),
+            global_atomic_count=("global_atomic_count", "first"),
             barriers_per_workgroup=("barriers_per_workgroup", "first"),
             implementation_order=("implementation_order", "first"),
             distribution_order=("distribution_order", "first"),
@@ -226,7 +237,8 @@ def _build_summary(frame: pd.DataFrame) -> pd.DataFrame:
 def _build_relative(summary: pd.DataFrame) -> pd.DataFrame:
     global_rows = (
         summary[summary["implementation"] == "global_atomics"][
-            ["distribution", "sample_count", "gpu_ms_median", "gbps_median", "throughput_median"]
+            ["distribution", "sample_count", "gbps_basis", "traffic_model", "atomic_rmw_model_bytes",
+             "gpu_ms_median", "gbps_median", "throughput_median"]
         ]
         .rename(
             columns={
@@ -239,7 +251,8 @@ def _build_relative(summary: pd.DataFrame) -> pd.DataFrame:
     )
     privatized_rows = (
         summary[summary["implementation"] == "privatized_shared"][
-            ["distribution", "sample_count", "gpu_ms_median", "gbps_median", "throughput_median"]
+            ["distribution", "sample_count", "gbps_basis", "traffic_model", "atomic_rmw_model_bytes",
+             "gpu_ms_median", "gbps_median", "throughput_median"]
         ]
         .rename(
             columns={
@@ -251,7 +264,10 @@ def _build_relative(summary: pd.DataFrame) -> pd.DataFrame:
         .reset_index(drop=True)
     )
 
-    relative = global_rows.merge(privatized_rows, on=["distribution", "sample_count"], how="inner")
+    relative = global_rows.merge(privatized_rows,
+        on=["distribution", "sample_count", "gbps_basis", "traffic_model", "atomic_rmw_model_bytes"],
+        how="inner", validate="one_to_one",
+    )
     if relative.empty:
         raise ValueError("Could not build global-versus-privatized relative table.")
 

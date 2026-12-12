@@ -13,6 +13,7 @@ bool run_coalesced_vs_strided_experiment_adapter(VulkanContext& context, const B
         CoalescedVsStridedExperimentConfig{
             .max_buffer_bytes = static_cast<std::size_t>(
                 ScratchBufferBudget::compute_per_buffer_budget(options.scratch_size_bytes, 2U)),
+            .scratch_size_bytes = static_cast<std::size_t>(options.scratch_size_bytes),
             .shader_path = "",
             .verbose_progress = options.verbose_progress,
         });

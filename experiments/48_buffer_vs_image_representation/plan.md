@@ -39,7 +39,7 @@ Neighborhood-local fetches favor representations with 2D-aware tiling (images) o
 
 ## 6. Implementation Plan
 1. Verify R32_UINT supports storage, sampled, and transfer usage on the device; fail clearly otherwise.
-2. Create row/column buffers plus storage and sampled images; upload once per size and representation with measured transition stages.
+2. Upload each representation once per size. Check the first layout transition, image copy and final transition separately in submission order. A failed transfer or transition ends the experiment before any dependent command.
 3. Dispatch one shared shader family per representation (access mode via push constant).
 4. Validate every timed iteration against the CPU oracle and record checksums.
 5. Export request-byte basis, image footprints, and timing-scope notes with every row.

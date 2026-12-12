@@ -70,11 +70,29 @@ def _distribution_from_variant(variant: str) -> str:
 
 
 def _build_summary(frame: pd.DataFrame) -> pd.DataFrame:
+    frame = frame.copy()
+    frame["distribution"] = frame["variant"].map(_distribution_from_variant)
+    fields = ["input_digest", "total_task_iterations"]
+    for field in fields:
+        # Preserve digest precision even when a different row lacks this field.
+        frame[field] = frame["notes"].str.extract(rf"(?:^|;){field}=([0-9]+)(?:;|$)", expand=False)
+    if frame[fields + ["iteration", "problem_size"]].isna().any().any():
+        raise ValueError(f"{EXPERIMENT_ID}: missing input or work metadata for a paired comparison.")
+    for key, group in frame.groupby(["problem_size", "distribution"]):
+        size, distribution = key
+        expected = {f"static_partitioned_{distribution}", f"persistent_queue_{distribution}"}
+        if distribution == "unknown" or (group[fields].nunique() != 1).any():
+            raise ValueError(f"{EXPERIMENT_ID}: mismatched input or work at {key}.")
+        for iteration, pair in group.groupby("iteration"):
+            if len(pair) != 2 or set(pair["variant"]) != expected:
+                raise ValueError(f"{EXPERIMENT_ID}: incomplete strategy pair at {size}, {distribution}, {iteration}.")
     summary = (
         frame.groupby(["variant", "problem_size"], as_index=False)
         .agg(
             sample_count=("gpu_ms", "count"),
             correctness_pass_rate=("correctness_pass", "mean"),
+            input_digest=("input_digest", "first"),
+            total_task_iterations=("total_task_iterations", "first"),
             gpu_ms_median=("gpu_ms", "median"),
             gpu_ms_p95=("gpu_ms", _quantile_95),
             throughput_median=("throughput", "median"),
@@ -97,7 +115,7 @@ def _build_relative(summary: pd.DataFrame) -> pd.DataFrame:
             "gbps_median": "baseline_gbps_median",
         }
     )
-    relative = summary.merge(baseline, on=["problem_size", "distribution"], how="inner")
+    relative = summary.merge(baseline, on=["problem_size", "distribution"], validate="many_to_one")
     relative["slowdown_vs_static_partitioned"] = relative["gpu_ms_median"] / relative["baseline_gpu_ms_median"]
     relative["throughput_ratio_vs_static_partitioned"] = (
         relative["throughput_median"] / relative["baseline_throughput_median"]
@@ -108,6 +126,7 @@ def _build_relative(summary: pd.DataFrame) -> pd.DataFrame:
             "variant",
             "distribution",
             "problem_size",
+            "input_digest",
             "gpu_ms_median",
             "slowdown_vs_static_partitioned",
             "throughput_median",

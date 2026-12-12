@@ -3,7 +3,7 @@
 ## 1. Lecture Focus
 - Concept: Comparative rendering-style visibility pipelines.
 - Why this matters: Bridges kernel-level benchmarks to practical engine-level culling architecture.
-- Central question: Which pipeline stages dominate cost under sparse, dense, and clustered scenes?
+- How much does counting visible IDs in 16 depth bins add to a direct visibility pass over the same scene?
 
 ## 2. Learning Objectives
 By the end of this investigation, you should be able to:
@@ -19,19 +19,20 @@ By the end of this investigation, you should be able to:
 - Record assumptions and known unknowns before running the benchmarks.
 
 ## 4. Hypothesis
-Clustered pipelines outperform naive frustum-only approaches when downstream list quality and coherence matter.
+Additional depth classification and counter updates may increase the cost of the visibility pass. This proxy measures no downstream rendering work.
 
 ## 5. Experimental Design
 ### Independent variables
-Pipeline variant, visible ratio, scene distribution, sorted vs unsorted inputs.
+Entity count, wide or center-clustered distribution, and direct or depth-binned visibility.
 
 ### Controlled variables
 - Fixed benchmark harness and timing method (GPU timestamp queries).
-- Fixed data generation seeds per scenario where reproducibility is needed.
-- Fixed correctness oracle per variant.
+- Generate one ordered entity stream per size and distribution. Both strategies reuse the stream and CPU reference throughout warmup and timing.
+- Compare every measured visible list with the same sorted reference IDs. Also check every depth counter in the binned variant and untouched counters in the direct variant.
+- Record FNV-1a digests over ordered entity bytes and sorted visible ID bytes. Reject missing pairs, different digests or different visible counts before computing ratios.
 
 ### Metrics
-Stage runtimes, total pipeline time, memory traffic estimate, sensitivity to visible count.
+Report dispatch time, entities/s, visible count and estimated storage-buffer traffic including 8 bytes per global atomic read-modify-write.
 
 ## 6. Implementation Plan
 1. Implement minimally correct baseline variant first.
@@ -48,7 +49,7 @@ Stage runtimes, total pipeline time, memory traffic estimate, sensitivity to vis
 - What would change in a production rendering/compute pipeline?
 
 ## 8. Deliverables
-Stage timing charts, dominance analysis, scenario-based recommendations.
+Matched dispatch timings and per-scene ratios to direct visibility.
 
 Minimum artifact set:
 - one core chart

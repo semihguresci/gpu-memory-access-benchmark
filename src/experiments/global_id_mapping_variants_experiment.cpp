@@ -420,6 +420,13 @@ run_global_id_mapping_variants_experiment(VulkanContext& context, const Benchmar
         for (const MappingVariant variant : kMappingVariants) {
             const uint32_t launch_group_count_x = compute_launch_group_count_x(variant.mode, full_group_count_x);
             const uint32_t total_invocations = compute_total_invocations(launch_group_count_x);
+            // The shader wraps with a single subtraction, including for tiny sweeps.
+            const ExperimentPushConstants push_constants{
+                .element_count = problem_size,
+                .mapping_mode = static_cast<uint32_t>(variant.mode),
+                .fixed_offset = kFixedOffsetElements % problem_size,
+                .total_invocations = total_invocations,
+            };
 
             for (const uint32_t dispatch_count : kDispatchCounts) {
                 if (verbose_progress) {
@@ -439,12 +446,6 @@ run_global_id_mapping_variants_experiment(VulkanContext& context, const Benchmar
                     const double upload_src_ms = run_upload_stage(context, buffers.staging, buffers.src_device, bytes);
                     fill_sentinel(staging_values, problem_size, kOutputSentinel);
                     const double upload_dst_ms = run_upload_stage(context, buffers.staging, buffers.dst_device, bytes);
-                    const ExperimentPushConstants push_constants{
-                        .element_count = problem_size,
-                        .mapping_mode = static_cast<uint32_t>(variant.mode),
-                        .fixed_offset = kFixedOffsetElements,
-                        .total_invocations = total_invocations,
-                    };
                     const double dispatch_ms =
                         run_dispatch_stage(context, pipeline_resources, buffers.dst_device, bytes, launch_group_count_x,
                                            dispatch_count, push_constants);
@@ -476,12 +477,6 @@ run_global_id_mapping_variants_experiment(VulkanContext& context, const Benchmar
                     const double upload_src_ms = run_upload_stage(context, buffers.staging, buffers.src_device, bytes);
                     fill_sentinel(staging_values, problem_size, kOutputSentinel);
                     const double upload_dst_ms = run_upload_stage(context, buffers.staging, buffers.dst_device, bytes);
-                    const ExperimentPushConstants push_constants{
-                        .element_count = problem_size,
-                        .mapping_mode = static_cast<uint32_t>(variant.mode),
-                        .fixed_offset = kFixedOffsetElements,
-                        .total_invocations = total_invocations,
-                    };
                     const double dispatch_ms =
                         run_dispatch_stage(context, pipeline_resources, buffers.dst_device, bytes, launch_group_count_x,
                                            dispatch_count, push_constants);
@@ -505,7 +500,8 @@ run_global_id_mapping_variants_experiment(VulkanContext& context, const Benchmar
                     append_note(notes, "total_invocations=" + std::to_string(total_invocations));
                     append_note(notes, "mapping=" + std::string(variant.name));
                     if (variant.mode == MappingMode::kOffset) {
-                        append_note(notes, "fixed_offset=" + std::to_string(kFixedOffsetElements));
+                        append_note(notes, "requested_offset=" + std::to_string(kFixedOffsetElements));
+                        append_note(notes, "fixed_offset=" + std::to_string(push_constants.fixed_offset));
                     } else if (variant.mode == MappingMode::kGridStride) {
                         append_note(notes, "launch_divisor=" + std::to_string(kGridStrideLaunchDivisor));
                     }

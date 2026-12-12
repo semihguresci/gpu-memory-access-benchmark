@@ -215,7 +215,7 @@ bool validate_particle(const LogicalParticle& actual, const LogicalParticle& exp
         return false;
     }
 
-    return nearly_equal(actual.dt, expected.dt);
+    return FloatValidation::within_one_ulp(actual.dt, expected.dt);
 }
 
 void pack_particle_vec3_padded(const LogicalParticle& input, ParticleVec3Padded& output) {

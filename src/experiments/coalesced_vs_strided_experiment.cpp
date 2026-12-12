@@ -23,10 +23,10 @@ using ExperimentMetrics::compute_throughput_elements_per_second;
 constexpr const char* kExperimentId = "11_coalesced_vs_strided";
 constexpr uint32_t kWorkgroupSize = 256U;
 constexpr uint32_t kDispatchCount = 1U;
-constexpr uint32_t kMaxStride = 64U;
 constexpr uint32_t kSourceBaseValue = 0x01020304U;
 constexpr uint32_t kSentinelValue = 0xA5A5A5A5U;
 constexpr std::array<uint32_t, 7> kStrideValues = {1U, 2U, 4U, 8U, 16U, 32U, 64U};
+constexpr uint32_t kMaxStride = kStrideValues.back();
 
 struct CaseBufferResources {
     BufferResource src_buffer{};
@@ -63,30 +63,26 @@ uint32_t source_pattern_value(uint32_t index) {
     return kSourceBaseValue + index;
 }
 
-void fill_source_values(uint32_t* values, uint32_t element_count) {
-    for (uint32_t index = 0U; index < element_count; ++index) {
-        values[index] = source_pattern_value(index);
+void fill_inputs(uint32_t* src_values, uint32_t* dst_values, uint32_t logical_count, uint32_t stride) {
+    std::fill_n(src_values, logical_count * stride, kSentinelValue);
+    for (uint32_t index = 0U; index < logical_count; ++index) {
+        src_values[static_cast<std::size_t>(index) * stride] = source_pattern_value(index);
     }
+    std::fill_n(dst_values, logical_count, kSentinelValue);
 }
 
-void fill_sentinel_values(uint32_t* values, uint32_t element_count) {
-    std::fill_n(values, element_count, kSentinelValue);
-}
-
-bool validate_case_values(const uint32_t* src_values, const uint32_t* dst_values, uint32_t element_count,
+bool validate_case_values(const uint32_t* src_values, const uint32_t* dst_values, uint32_t logical_count,
                           uint32_t stride) {
-    for (uint32_t index = 0U; index < element_count; ++index) {
+    for (uint32_t index = 0U; index < logical_count; ++index) {
+        const uint32_t base = index * stride;
         const uint32_t expected_src = source_pattern_value(index);
-        if (src_values[index] != expected_src) {
+        if (src_values[base] != expected_src || dst_values[index] != expected_src + 1U) {
             return false;
         }
-
-        if ((index % stride) == 0U) {
-            if (dst_values[index] != (expected_src + 1U)) {
+        for (uint32_t offset = 1U; offset < stride; ++offset) {
+            if (src_values[base + offset] != kSentinelValue) {
                 return false;
             }
-        } else if (dst_values[index] != kSentinelValue) {
-            return false;
         }
     }
 
@@ -119,17 +115,17 @@ double compute_effective_gbps(uint32_t logical_count, uint32_t dispatch_count, d
     return static_cast<double>(compute_logical_bytes(logical_count, dispatch_count)) / (dispatch_ms * 1.0e6);
 }
 
-bool create_case_buffer_resources(VulkanContext& context, VkDeviceSize buffer_size,
+bool create_case_buffer_resources(VulkanContext& context, VkDeviceSize source_bytes, VkDeviceSize destination_bytes,
                                   CaseBufferResources& out_resources) {
     if (!create_buffer_resource(
-            context.physical_device(), context.device(), buffer_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            context.physical_device(), context.device(), source_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, out_resources.src_buffer)) {
         std::cerr << "Failed to create source buffer for coalesced vs strided experiment.\n";
         return false;
     }
 
     if (!create_buffer_resource(
-            context.physical_device(), context.device(), buffer_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            context.physical_device(), context.device(), destination_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, out_resources.dst_buffer)) {
         std::cerr << "Failed to create destination buffer for coalesced vs strided experiment.\n";
         destroy_buffer_resource(context.device(), out_resources.src_buffer);
@@ -298,18 +294,20 @@ double run_dispatch(VulkanContext& context, const PipelineResources& resources, 
     });
 }
 
-void record_case_run(bool correctness_pass, bool dispatch_ok, double dispatch_ms, std::string& notes, uint32_t stride,
-                     uint32_t logical_count, VkDeviceSize physical_span_bytes, VkDeviceSize allocated_span_bytes,
-                     uint32_t group_count_x) {
+void record_case_run(bool correctness_pass, bool dispatch_ok, std::string& notes, uint32_t stride,
+                     uint32_t logical_count, const CaseBufferResources& buffers,
+                     const CoalescedVsStridedExperimentConfig& config, uint32_t group_count_x) {
     append_note(notes, "stride=" + std::to_string(stride));
+    append_note(notes, "destination_stride=1");
     append_note(notes, "local_size_x=" + std::to_string(kWorkgroupSize));
     append_note(notes, "group_count_x=" + std::to_string(group_count_x));
     append_note(notes, "dispatch_count=" + std::to_string(kDispatchCount));
     append_note(notes, "logical_elements=" + std::to_string(logical_count));
-    append_note(notes, "physical_elements=" +
-                           std::to_string(static_cast<unsigned long long>(physical_span_bytes / sizeof(uint32_t))));
-    append_note(notes, "physical_span_bytes=" + std::to_string(static_cast<unsigned long long>(physical_span_bytes)));
-    append_note(notes, "allocated_span_bytes=" + std::to_string(static_cast<unsigned long long>(allocated_span_bytes)));
+    append_note(notes, "source_span_bytes=" + std::to_string(buffers.src_buffer.size));
+    append_note(notes, "destination_span_bytes=" + std::to_string(buffers.dst_buffer.size));
+    append_note(notes, "scratch_size_bytes=" + std::to_string(config.scratch_size_bytes));
+    append_note(notes, "per_buffer_budget_bytes=" + std::to_string(config.max_buffer_bytes));
+    append_note(notes, "gbps_basis=useful_payload");
     append_note(notes, "bytes_per_logical_element=" + std::to_string(sizeof(uint32_t) * 2U));
     append_note(notes, "validation_mode=exact_uint32");
     append_note(notes, std::string("access_pattern=") + (stride == 1U ? "coalesced" : "strided"));
@@ -320,22 +318,23 @@ void record_case_run(bool correctness_pass, bool dispatch_ok, double dispatch_ms
     if (!correctness_pass) {
         append_note(notes, "correctness_mismatch");
     }
-    static_cast<void>(dispatch_ms);
 }
 
-template <typename ValidateFn, typename FillFn>
-void run_stride_case(VulkanContext& context, const BenchmarkRunner& runner, const PipelineResources& pipeline_resources,
-                     uint32_t logical_count, uint32_t stride, VkDeviceSize physical_span_bytes, bool verbose_progress,
-                     FillFn fill_inputs, ValidateFn validate_outputs, CoalescedVsStridedExperimentOutput& output) {
+bool run_stride_case(VulkanContext& context, const BenchmarkRunner& runner, const PipelineResources& pipeline_resources,
+                     uint32_t logical_count, uint32_t stride, const CoalescedVsStridedExperimentConfig& config,
+                     CoalescedVsStridedExperimentOutput& output) {
+    const bool verbose_progress = config.verbose_progress;
+    const VkDeviceSize source_bytes = compute_physical_span_bytes(logical_count, stride);
+    const VkDeviceSize destination_bytes = compute_physical_span_bytes(logical_count, 1U);
     const uint32_t group_count_x = VulkanComputeUtils::compute_group_count_1d(logical_count, kWorkgroupSize);
     if (group_count_x == 0U) {
         std::cerr << "[" << kExperimentId << "] Unable to compute a legal dispatch size for stride " << stride << ".\n";
-        return;
+        return false;
     }
 
     CaseBufferResources buffers{};
-    if (!create_case_buffer_resources(context, physical_span_bytes, buffers)) {
-        return;
+    if (!create_case_buffer_resources(context, source_bytes, destination_bytes, buffers)) {
+        return false;
     }
 
     update_case_descriptor_set(context, pipeline_resources, buffers);
@@ -345,7 +344,7 @@ void run_stride_case(VulkanContext& context, const BenchmarkRunner& runner, cons
     if (src_values == nullptr || dst_values == nullptr) {
         std::cerr << "[" << kExperimentId << "] Missing mapped pointers for stride " << stride << ".\n";
         destroy_case_buffer_resources(context, buffers);
-        return;
+        return false;
     }
 
     const std::string variant_name = make_variant_name(stride);
@@ -355,8 +354,9 @@ void run_stride_case(VulkanContext& context, const BenchmarkRunner& runner, cons
 
     if (verbose_progress) {
         std::cout << "[" << kExperimentId << "] Case start: variant=" << variant_name
-                  << ", logical_elements=" << logical_count << ", physical_span_bytes=" << physical_span_bytes
-                  << ", group_count_x=" << group_count_x << ", warmup_iterations=" << runner.warmup_iterations()
+                  << ", logical_elements=" << logical_count << ", source_span_bytes=" << source_bytes
+                  << ", destination_span_bytes=" << destination_bytes << ", group_count_x=" << group_count_x
+                  << ", warmup_iterations=" << runner.warmup_iterations()
                   << ", timed_iterations=" << runner.timed_iterations() << "\n";
     }
 
@@ -364,7 +364,7 @@ void run_stride_case(VulkanContext& context, const BenchmarkRunner& runner, cons
         fill_inputs(src_values, dst_values, logical_count, stride);
         const double dispatch_ms = run_dispatch(context, pipeline_resources, logical_count, stride);
         const bool dispatch_ok = std::isfinite(dispatch_ms);
-        const bool data_ok = dispatch_ok && validate_outputs(src_values, dst_values, logical_count, stride);
+        const bool data_ok = dispatch_ok && validate_case_values(src_values, dst_values, logical_count, stride);
         if (verbose_progress) {
             std::cout << "[" << kExperimentId << "] warmup " << (warmup + 1) << "/" << runner.warmup_iterations()
                       << " variant=" << variant_name << ", dispatch_ms=" << dispatch_ms
@@ -375,6 +375,8 @@ void run_stride_case(VulkanContext& context, const BenchmarkRunner& runner, cons
                       << ", logical_elements=" << logical_count << ", stride=" << stride
                       << ", dispatch_ok=" << (dispatch_ok ? "true" : "false")
                       << ", data_ok=" << (data_ok ? "true" : "false") << "\n";
+            destroy_case_buffer_resources(context, buffers);
+            return false;
         }
     }
 
@@ -384,7 +386,7 @@ void run_stride_case(VulkanContext& context, const BenchmarkRunner& runner, cons
         fill_inputs(src_values, dst_values, logical_count, stride);
         const double dispatch_ms = run_dispatch(context, pipeline_resources, logical_count, stride);
         const bool dispatch_ok = std::isfinite(dispatch_ms);
-        const bool data_ok = dispatch_ok && validate_outputs(src_values, dst_values, logical_count, stride);
+        const bool data_ok = dispatch_ok && validate_case_values(src_values, dst_values, logical_count, stride);
 
         const auto end = std::chrono::high_resolution_clock::now();
         const std::chrono::duration<double, std::milli> end_to_end_ms = end - start;
@@ -394,8 +396,7 @@ void run_stride_case(VulkanContext& context, const BenchmarkRunner& runner, cons
         dispatch_samples.push_back(dispatch_ms);
 
         std::string notes;
-        record_case_run(correctness_pass, dispatch_ok, dispatch_ms, notes, stride, logical_count, physical_span_bytes,
-                        physical_span_bytes, group_count_x);
+        record_case_run(correctness_pass, dispatch_ok, notes, stride, logical_count, buffers, config, group_count_x);
 
         if (verbose_progress) {
             std::cout << "[" << kExperimentId << "] timed " << (iteration + 1) << "/" << runner.timed_iterations()
@@ -431,6 +432,7 @@ void run_stride_case(VulkanContext& context, const BenchmarkRunner& runner, cons
     }
 
     destroy_case_buffer_resources(context, buffers);
+    return output.all_points_correct;
 }
 
 } // namespace
@@ -463,8 +465,15 @@ run_coalesced_vs_strided_experiment(VulkanContext& context, const BenchmarkRunne
         return output;
     }
 
+    const VkDeviceSize max_physical_span_bytes = compute_physical_span_bytes(logical_count, kMaxStride);
+    if (max_physical_span_bytes > device_properties.limits.maxStorageBufferRange) {
+        std::cerr << "[" << kExperimentId << "] Stride " << kMaxStride << " requires " << max_physical_span_bytes
+                  << " source bytes, exceeding maxStorageBufferRange=" << device_properties.limits.maxStorageBufferRange
+                  << ". Reduce --size.\n";
+        output.all_points_correct = false;
+        return output;
+    }
     if (verbose_progress) {
-        const VkDeviceSize max_physical_span_bytes = compute_physical_span_bytes(logical_count, kMaxStride);
         std::cout << "[" << kExperimentId << "] Shader: " << shader_path << "\n";
         std::cout << "[" << kExperimentId << "] logical_elements=" << logical_count
                   << ", max_physical_span_bytes=" << max_physical_span_bytes
@@ -478,30 +487,12 @@ run_coalesced_vs_strided_experiment(VulkanContext& context, const BenchmarkRunne
         return output;
     }
 
-    const auto fill_case_inputs = [](uint32_t* src_values, uint32_t* dst_values, uint32_t element_count,
-                                     uint32_t stride) {
-        const uint32_t physical_count = element_count * stride;
-        fill_source_values(src_values, physical_count);
-        fill_sentinel_values(dst_values, physical_count);
-    };
-
-    const auto validate_case_outputs = [](const uint32_t* src_values, const uint32_t* dst_values,
-                                          uint32_t element_count, uint32_t stride) {
-        const uint32_t physical_count = element_count * stride;
-        return validate_case_values(src_values, dst_values, physical_count, stride);
-    };
-
     for (const uint32_t stride : kStrideValues) {
-        const uint64_t physical_span_bytes_u64 = static_cast<uint64_t>(logical_count) * stride * sizeof(uint32_t);
-        if (physical_span_bytes_u64 > static_cast<uint64_t>(config.max_buffer_bytes)) {
-            std::cerr << "[" << kExperimentId << "] Skipping stride " << stride
-                      << " because the physical span exceeds the configured buffer budget.\n";
-            continue;
+        if (!run_stride_case(context, runner, pipeline_resources, logical_count, stride, config, output)) {
+            std::cerr << "[" << kExperimentId << "] Failed required stride " << stride << ".\n";
+            output.all_points_correct = false;
+            break;
         }
-
-        run_stride_case(context, runner, pipeline_resources, logical_count, stride,
-                        static_cast<VkDeviceSize>(physical_span_bytes_u64), verbose_progress, fill_case_inputs,
-                        validate_case_outputs, output);
     }
 
     destroy_pipeline_resources(context, pipeline_resources);

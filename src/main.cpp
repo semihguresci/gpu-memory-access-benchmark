@@ -7,7 +7,9 @@
 
 #include <exception>
 #include <iostream>
+#include <map>
 #include <sstream>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -51,6 +53,8 @@ int main(int argc, char** argv) noexcept {
         VkPhysicalDeviceProperties device_properties{};
         vkGetPhysicalDeviceProperties(context.physical_device(), &device_properties);
 
+        std::vector<const ExperimentDescriptor*> selection;
+        std::map<std::string, uint64_t> scratch_bytes;
         for (const std::string& experiment_id : options.selected_experiment_ids) {
             const ExperimentDescriptor* descriptor = find_experiment_descriptor(experiment_id);
             if (descriptor == nullptr) {
@@ -71,7 +75,13 @@ int main(int argc, char** argv) noexcept {
                 return 1;
             }
 
-            ExperimentRunOutput run_output{};
+            const auto budget =
+                options.scratch_size_bytes == 0U ? descriptor->native_default_bytes : options.scratch_size_bytes;
+            if (budget < descriptor->minimum_scratch_bytes) {
+                std::cerr << "Scratch budget too small for " << descriptor->id << ". Requires at least "
+                          << descriptor->minimum_scratch_bytes << " bytes. Omit --size to use experiment defaults.\n";
+                return 1;
+            }
             std::string support_error;
             if (!VulkanComputeUtils::validate_compute_requirements(
                     device_properties.limits, descriptor->required_local_size, descriptor->required_shared_memory_bytes,
@@ -79,7 +89,15 @@ int main(int argc, char** argv) noexcept {
                 std::cerr << "Experiment unsupported: " << descriptor->id << " (" << support_error << ").\n";
                 return 1;
             }
-            const bool run_ok = descriptor->run(context, runner, options, run_output);
+            selection.push_back(descriptor);
+            scratch_bytes.emplace(experiment_id, budget);
+        }
+
+        AppOptions run_options = options;
+        for (const auto* descriptor : selection) {
+            run_options.scratch_size_bytes = scratch_bytes.at(std::string(descriptor->id));
+            ExperimentRunOutput run_output{};
+            const bool run_ok = descriptor->run(context, runner, run_options, run_output);
             if (!run_ok || !run_output.success) {
                 std::cerr << "Experiment failed: " << descriptor->id;
                 if (!run_output.error_message.empty()) {
@@ -105,6 +123,8 @@ int main(int argc, char** argv) noexcept {
             .timed_iterations = options.timed_iterations,
             .command_line = std::vector<std::string>(argv, argv + argc),
             .shader_binary_directory = PROJECT_SHADER_BINARY_DIR,
+            .shader_resolution = "build_directory_only",
+            .scratch_bytes_by_experiment = std::move(scratch_bytes),
         };
 
         context.shutdown();

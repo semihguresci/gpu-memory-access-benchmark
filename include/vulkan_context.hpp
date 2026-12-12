@@ -36,6 +36,10 @@ class VulkanContext {
     // the 0-based enumeration index, name, and compute-queue capability.
     [[nodiscard]] std::string describe_enumerated_devices() const;
     double measure_gpu_time_ms(const std::function<void(VkCommandBuffer)>& record_commands);
+#ifdef GPU_MEMORY_LAYOUT_TEST_HOOKS
+    // Integration tests may substitute a failed or skipped stage before recording.
+    std::function<std::optional<double>()> intercept_measurement;
+#endif
 
   private:
     struct EnumeratedDeviceInfo {

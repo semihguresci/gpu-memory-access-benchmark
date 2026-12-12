@@ -39,10 +39,7 @@ def main() -> None:
     validate_analysis_provenance(TABLES_DIR, EXPERIMENT_ID)
     summary = _load("device_local_vs_host_visible_heap_placement_summary.csv")
     relative = _load("device_local_vs_host_visible_heap_placement_relative.csv")
-    try:
-        amortization = _load("device_local_vs_host_visible_reuse_amortization.csv")
-    except (FileNotFoundError, ValueError):
-        amortization = None
+    amortization = _load("device_local_vs_host_visible_reuse_amortization.csv")
     CHARTS_DIR.mkdir(parents=True, exist_ok=True)
     colors = [
         "tab:blue" if str(variant).startswith("device_local") else "tab:orange"
@@ -105,32 +102,23 @@ def main() -> None:
     generated_charts.append(CHARTS_DIR / "heap_placement_matched_kernel_count_ratio.png")
     plt.close(fig)
 
-    if amortization is not None and not amortization.empty:
-        fig, ax = plt.subplots(figsize=(10, 6))
-        ax.plot(
-            amortization["chain_kernel_count"],
-            amortization["direct_per_kernel_gpu_path_ms"],
-            marker="o",
-            linewidth=2.0,
-            label="host_visible_direct per kernel",
-        )
-        ax.plot(
-            amortization["chain_kernel_count"],
-            amortization["staged_per_kernel_gpu_path_ms"],
-            marker="s",
-            linewidth=2.0,
-            label="device_local_staged per kernel (upload+K kernels+readback)/K",
-        )
-        ax.set_xscale("log", base=2)
-        ax.set_title("Experiment 28: Reuse Amortization Crossover")
-        ax.set_xlabel("kernels between one upload and one readback (K, log2)")
-        ax.set_ylabel("GPU path ms per kernel (median)")
-        ax.grid(True, alpha=0.3)
-        ax.legend()
-        fig.tight_layout()
-        fig.savefig(CHARTS_DIR / "heap_placement_reuse_amortization.png", dpi=150)
-        generated_charts.append(CHARTS_DIR / "heap_placement_reuse_amortization.png")
-        plt.close(fig)
+    fig, ax = plt.subplots(figsize=(10, 6))
+    for problem_size, group in amortization.groupby("problem_size"):
+        group = group.sort_values("chain_kernel_count")
+        ax.plot(group["chain_kernel_count"], group["direct_per_kernel_gpu_path_ms"],
+                marker="o", linewidth=2.0, label=f"Direct, {int(problem_size):,} elements")
+        ax.plot(group["chain_kernel_count"], group["staged_per_kernel_gpu_path_ms"],
+                marker="s", linewidth=2.0, label=f"Staged with transfers, {int(problem_size):,} elements")
+    ax.set_xscale("log", base=2)
+    ax.set_title("Experiment 28: Reuse Amortization Crossover")
+    ax.set_xlabel("Kernels per group (K, log2)")
+    ax.set_ylabel("GPU path ms per kernel (median)")
+    ax.grid(True, alpha=0.3)
+    ax.legend()
+    fig.tight_layout()
+    fig.savefig(CHARTS_DIR / "heap_placement_reuse_amortization.png", dpi=150)
+    generated_charts.append(CHARTS_DIR / "heap_placement_reuse_amortization.png")
+    plt.close(fig)
 
     print(f"[ok] Wrote Experiment 28 charts to {CHARTS_DIR}.")
     write_plot_provenance(TABLES_DIR, EXPERIMENT_ID, generated_charts, plot_tools=[Path(__file__)])

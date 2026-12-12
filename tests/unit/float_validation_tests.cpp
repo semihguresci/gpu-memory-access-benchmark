@@ -2,7 +2,24 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <limits>
+
+TEST(FloatValidationTests, SmallUpdatesAllowOneRoundingStepButRejectUnchangedFields) {
+    using FloatValidation::within_one_ulp;
+    constexpr float kMass = 1.16F;
+    constexpr float kUpdatedMass = kMass + 0.000001F;
+    constexpr float kTimeStep = 0.004F;
+    constexpr float kUpdatedTimeStep = (kTimeStep * 0.999F) + 0.0000025F;
+    EXPECT_FALSE(within_one_ulp(kMass, kUpdatedMass));
+    EXPECT_FALSE(within_one_ulp(kMass, kMass + (0.000001F - (0.65F * 0.0000001F))));
+    EXPECT_FALSE(within_one_ulp(kTimeStep, kUpdatedTimeStep));
+    EXPECT_TRUE(within_one_ulp(kUpdatedMass, kUpdatedMass));
+    EXPECT_TRUE(within_one_ulp(std::nextafter(kUpdatedMass, 0.0F), kUpdatedMass));
+    EXPECT_TRUE(within_one_ulp(std::nextafter(kUpdatedTimeStep, 1.0F), kUpdatedTimeStep));
+    EXPECT_FALSE(within_one_ulp(std::numeric_limits<float>::max(), std::numeric_limits<float>::infinity()));
+    EXPECT_FALSE(within_one_ulp(std::numeric_limits<float>::quiet_NaN(), kUpdatedMass));
+}
 
 TEST(FloatValidationTests, RejectsNonfiniteValuesAndTolerances) {
     constexpr float kTolerance = 1.0e-5F;

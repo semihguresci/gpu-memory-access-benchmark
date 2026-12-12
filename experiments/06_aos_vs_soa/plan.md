@@ -13,6 +13,7 @@
 ## 4. Method
 - Run the same logical kernel over identical particle data in both layouts.
 - Keep the fields touched, arithmetic, and output contract fixed across both variants.
+- Check each updated mass within one FP32 rounding step of the reference. This detects a missing mass store even though the increment is only 0.000001.
 
 ## 5. Outputs
 - Median GPU time by layout.

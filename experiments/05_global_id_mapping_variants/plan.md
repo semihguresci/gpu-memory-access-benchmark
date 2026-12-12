@@ -8,11 +8,12 @@
 
 ## 3. Variants
 - `direct`
-- `fixed_offset`
+- `offset`
 - `grid_stride`
 
 ## 4. Method
 - Keep arithmetic, memory traffic, and output semantics constant.
+- Reduce the requested offset of 17 modulo the element count before dispatch. Record the request in `requested_offset` and the actual shift in `fixed_offset`. A count that divides 17 gives the identity permutation.
 - Change only the mapping from invocation ID to logical element and measure the result across larger workloads.
 
 ## 5. Outputs

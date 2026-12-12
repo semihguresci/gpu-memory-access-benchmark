@@ -610,6 +610,7 @@ double run_output_poison_stage(VulkanContext& context, const BufferResources& bu
     const VkDeviceSize bytes = compute_span_bytes(static_cast<uint32_t>(reference.size()));
     return context.measure_gpu_time_ms([&](VkCommandBuffer command_buffer) {
         const VkBufferMemoryBarrier write_barrier{.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+                                                  .pNext = nullptr,
                                                   .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
                                                   .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
                                                   .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -687,6 +688,7 @@ double run_readback_stage(VulkanContext& context, const BufferResources& buffers
 
         const VkBufferMemoryBarrier host_read_barrier{
             .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+            .pNext = nullptr,
             .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
             .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -704,7 +706,7 @@ void record_case_notes(std::string& notes, const AccessVariantDescriptor& descri
                        uint32_t element_count, uint64_t request_bytes, uint32_t block_perm_bytes,
                        uint32_t block_perm_count, uint32_t block_perm_seed, uint64_t checksum,
                        uint32_t source_span_bytes, uint64_t scratch_size_bytes, const BufferResources& buffers,
-                       bool correctness_pass, bool dispatch_ok) {
+                       bool correctness_pass) {
     const uint64_t live_payload_bytes = buffers.source_buffer.size + buffers.output_buffer.size +
                                         buffers.block_perm_buffer.size + buffers.eviction_buffer.size +
                                         buffers.staging_in.size + buffers.staging_out.size;
@@ -758,9 +760,6 @@ void record_case_notes(std::string& notes, const AccessVariantDescriptor& descri
         append_note(notes, "eviction_honesty=sweep_warms_the_eviction_buffer_tail_and_leaves_prefetch_state");
     }
     append_note(notes, "result_checksum=" + std::to_string(checksum));
-    if (!dispatch_ok) {
-        append_note(notes, "dispatch_ms_non_finite");
-    }
     if (!correctness_pass) {
         append_note(notes, "correctness_mismatch");
     }
@@ -811,6 +810,10 @@ bool run_case(VulkanContext& context, const BenchmarkRunner& runner, const MainP
         }
         const double dispatch_ms = run_dispatch_stage(context, main_pipeline, element_count, descriptor.block_width,
                                                       descriptor.within_mode, max_dispatch_groups_x);
+        if (!std::isfinite(dispatch_ms)) {
+            std::cerr << "[" << kExperimentId << "] Warmup dispatch failed.\n";
+            return false;
+        }
         if (verbose_progress) {
             std::cout << "[" << kExperimentId << "] warmup " << (warmup + 1) << "/" << runner.warmup_iterations()
                       << " variant=" << descriptor.variant_name << ", element_count=" << element_count
@@ -826,14 +829,18 @@ bool run_case(VulkanContext& context, const BenchmarkRunner& runner, const MainP
         }
         const double dispatch_ms = run_dispatch_stage(context, main_pipeline, element_count, descriptor.block_width,
                                                       descriptor.within_mode, max_dispatch_groups_x);
-        const double readback_ms = run_readback_stage(context, buffers, bytes);
+        if (!std::isfinite(dispatch_ms)) {
+            std::cerr << "[" << kExperimentId << "] Timed dispatch failed.\n";
+            return false;
+        }
+        if (!std::isfinite(run_readback_stage(context, buffers, bytes))) {
+            std::cerr << "[" << kExperimentId << "] Output readback failed.\n";
+            return false;
+        }
         const auto end = std::chrono::high_resolution_clock::now();
         const std::chrono::duration<double, std::milli> end_to_end_ms = end - start;
 
-        const bool dispatch_ok = std::isfinite(dispatch_ms);
-        const bool readback_ok = std::isfinite(readback_ms);
-        const bool correctness_pass =
-            dispatch_ok && readback_ok && validate_outputs(output_values, reference_outputs, element_count);
+        const bool correctness_pass = validate_outputs(output_values, reference_outputs, element_count);
         const uint64_t checksum = compute_output_checksum(output_values, element_count);
         output.all_points_correct = output.all_points_correct && correctness_pass;
         dispatch_samples.push_back(dispatch_ms);
@@ -841,7 +848,7 @@ bool run_case(VulkanContext& context, const BenchmarkRunner& runner, const MainP
         std::string notes;
         record_case_notes(notes, descriptor, residency, element_count, request_bytes, block_perm_bytes,
                           block_perm_count, block_perm_seed, checksum, static_cast<uint32_t>(bytes), scratch_size_bytes,
-                          buffers, correctness_pass, dispatch_ok);
+                          buffers, correctness_pass);
 
         output.rows.push_back(BenchmarkMeasurementRow{
             .experiment_id = kExperimentId,
@@ -904,10 +911,11 @@ run_block_reorder_factorial_experiment(VulkanContext& context, const BenchmarkRu
         return output;
     }
 
-    VkPhysicalDeviceSubgroupProperties subgroup_properties{.sType =
-                                                               VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
-    VkPhysicalDeviceProperties2 properties{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
-                                           .pNext = &subgroup_properties};
+    VkPhysicalDeviceSubgroupProperties subgroup_properties{};
+    subgroup_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
+    VkPhysicalDeviceProperties2 properties{};
+    properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    properties.pNext = &subgroup_properties;
     vkGetPhysicalDeviceProperties2(context.physical_device(), &properties);
     const uint32_t subgroup_size = subgroup_properties.subgroupSize;
     if ((subgroup_properties.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) == 0U ||
@@ -983,13 +991,14 @@ run_block_reorder_factorial_experiment(VulkanContext& context, const BenchmarkRu
         if (staging_values == nullptr) {
             std::cerr << "[" << kExperimentId << "] Missing mapped upload pointer.\n";
             output.all_points_correct = false;
-            continue;
+            break;
         }
         std::memcpy(staging_values, source_values.data(), static_cast<std::size_t>(bytes));
         const double upload_ms = run_source_upload_stage(context, buffers, bytes);
         if (!std::isfinite(upload_ms)) {
             std::cerr << "[" << kExperimentId << "] Source upload produced a non-finite timing value.\n";
             output.all_points_correct = false;
+            break;
         }
 
         for (const uint32_t block_width : block_widths) {
@@ -1011,13 +1020,14 @@ run_block_reorder_factorial_experiment(VulkanContext& context, const BenchmarkRu
                 if (!std::isfinite(run_block_perm_upload_stage(context, buffers, block_perm_bytes))) {
                     std::cerr << "[" << kExperimentId << "] Block permutation upload failed.\n";
                     output.all_points_correct = false;
-                    continue;
+                    break;
                 }
                 if (!run_case(context, runner, main_pipeline, nullptr, buffers, source_values.data(),
                               active_perm.data(), element_count, max_dispatch_groups_x, descriptor, kResidencyWarm,
                               block_perm_bytes, block_perm_count, kBlockPermutationSeed, config.scratch_size_bytes,
                               output, config.verbose_progress)) {
                     output.all_points_correct = false;
+                    break;
                 }
                 if (has_evicted_width(block_width, block_widths)) {
                     AccessVariantDescriptor evicted_descriptor = descriptor;
@@ -1027,9 +1037,16 @@ run_block_reorder_factorial_experiment(VulkanContext& context, const BenchmarkRu
                                   kResidencyEvicted, block_perm_bytes, block_perm_count, kBlockPermutationSeed,
                                   config.scratch_size_bytes, output, config.verbose_progress)) {
                         output.all_points_correct = false;
+                        break;
                     }
                 }
             }
+            if (!output.all_points_correct) {
+                break;
+            }
+        }
+        if (!output.all_points_correct) {
+            break;
         }
     }
 

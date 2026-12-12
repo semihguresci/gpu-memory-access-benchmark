@@ -17,6 +17,7 @@
 - Median GPU time by alignment offset.
 - Effective GB/s by offset.
 - Slowdown relative to the aligned baseline.
+- Signed bandwidth change of `100 × (offset GB/s / aligned GB/s − 1)`. Negative values indicate lower bandwidth.
 
 ## 6. Interpretation
 - Contiguous access is not automatically optimal if alignment expands the transaction footprint.

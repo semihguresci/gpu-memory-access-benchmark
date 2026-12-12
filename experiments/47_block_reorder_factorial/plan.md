@@ -48,7 +48,7 @@ Reversal can increase request dispersion until each active lane requests a diffe
 2. Generate identity and seeded shuffled tables per (size, width), and stage the selected table before each variant.
 3. Dispatch the shared main shader per access variant with push-constant modes.
 4. For evicted variants, dispatch the sweep shader before the timed dispatch, on its own submission. Launch at most one invocation per discard-output word; each invocation reduces its disjoint strided chunk sequence into that word. Every eviction-buffer word is read exactly once, each discard word has one writer, and sweep failures fail the case.
-5. Validate every timed iteration against the CPU oracle and record checksums.
+5. Abort on any failed source or permutation upload, residency setup, output refill, dispatch or readback. Validate every completed timed iteration against the CPU oracle and record checksums.
 6. Export `estimated_request_bytes` per variant and document every metric basis in row notes.
 
 ## 7. Analysis Prompts

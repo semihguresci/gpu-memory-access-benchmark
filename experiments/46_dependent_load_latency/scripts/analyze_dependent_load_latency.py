@@ -56,11 +56,22 @@ def _load_frame(path: Path) -> tuple[pd.DataFrame, dict]:
     for column in ["problem_size", "iteration", "gpu_ms", "end_to_end_ms", "throughput", "gbps"]:
         frame[column] = pd.to_numeric(frame[column], errors="coerce")
     frame["correctness_pass"] = frame["correctness_pass"].astype(str).str.lower().isin(["1", "true", "yes"])
-    frame["walk_total_loads"] = frame["notes"].astype(str).map(lambda notes: _extract_note_int(notes, "walk_total_loads"))
+    for field in ("walk_total_loads", "chain_count", "chain_steps", "initial_loads_per_invocation",
+                  "dependent_loads_per_invocation"):
+        frame[field] = pd.to_numeric(frame["notes"].str.extract(rf"(?:^|;){field}=([0-9]+)(?:;|$)", expand=False))
     frame["result_checksum"] = frame["notes"].astype(str).map(_extract_checksum)
-    if frame["walk_total_loads"].isna().any():
-        missing = frame[frame["walk_total_loads"].isna()]["variant"].unique().tolist()
-        raise ValueError(f"Rows missing walk_total_loads note for variants: {missing}")
+    counts = frame["chain_count"]
+    valid = (
+        counts.isin([1, 2, 4, 8, 16])
+        & (frame["variant"] == "chain_" + counts.astype("Int64").astype(str))
+        & (frame["walk_total_loads"] == 64)
+        & (frame["chain_steps"] * counts == 64)
+        & (frame["initial_loads_per_invocation"] == counts)
+        & (frame["dependent_loads_per_invocation"] == 64 - counts)
+        & frame["notes"].str.contains(r"(?:^|;)chain_start_mapping=bijective_lane_block_permutation(?:;|$)")
+    )
+    if not valid.all():
+        raise ValueError("Inconsistent load counts or missing bijective starting-ID permutation.")
     return frame, payload.get("metadata", {})
 
 
@@ -86,6 +97,8 @@ def _build_summary(frame: pd.DataFrame) -> pd.DataFrame:
             sample_count=("gpu_ms", "count"),
             correctness_pass_rate=("correctness_pass", "mean"),
             walk_total_loads=("walk_total_loads", "first"),
+            initial_loads_per_invocation=("initial_loads_per_invocation", "first"),
+            dependent_loads_per_invocation=("dependent_loads_per_invocation", "first"),
             gpu_ms_median=("gpu_ms", "median"),
             gpu_ms_p95=("gpu_ms", _quantile_95),
             throughput_median=("throughput", "median"),
@@ -98,12 +111,10 @@ def _build_summary(frame: pd.DataFrame) -> pd.DataFrame:
 
 def _build_latency(summary: pd.DataFrame) -> pd.DataFrame:
     latency = summary.copy()
-    latency["dependent_loads_per_invocation"] = latency["walk_total_loads"]
-    # gpu_ms_median covers the full dispatch, in which every invocation performs
-    # exactly walk_total_loads dependent table loads.
-    latency["total_loads"] = latency["problem_size"] * latency["dependent_loads_per_invocation"]
+    # The first request of each chain uses a computed address, not a loaded pointer.
+    latency["total_loads"] = latency["problem_size"] * latency["walk_total_loads"]
     latency["loads_per_second_median"] = latency["total_loads"] / (latency["gpu_ms_median"] / 1000.0)
-    latency["ns_per_dependent_load_median"] = (
+    latency["ns_per_requested_load_median"] = (
         latency["gpu_ms_median"] * 1.0e6 / latency["total_loads"]
     )
     return latency[
@@ -111,10 +122,12 @@ def _build_latency(summary: pd.DataFrame) -> pd.DataFrame:
             "variant",
             "problem_size",
             "walk_total_loads",
+            "initial_loads_per_invocation",
+            "dependent_loads_per_invocation",
             "total_loads",
             "gpu_ms_median",
             "loads_per_second_median",
-            "ns_per_dependent_load_median",
+            "ns_per_requested_load_median",
         ]
     ]
 

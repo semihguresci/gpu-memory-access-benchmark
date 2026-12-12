@@ -7,6 +7,7 @@ import hashlib
 import json
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from experiment_manifest import ROOT
@@ -70,12 +71,14 @@ def _source_provenance(binary: Path) -> dict:
         )
     source_files.extend((ROOT / "experiments").glob("*/scripts/*.py"))
     revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True)
-    dirty = subprocess.run(["git", "diff", "--quiet"], cwd=ROOT, capture_output=True)
+    status = subprocess.run(
+        ["git", "status", "--porcelain=v1", "--untracked-files=normal"], cwd=ROOT, capture_output=True
+    )
     return {
         "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         "source_tree_sha256": _hash_files(source_files, ROOT),
         "git_revision": revision.stdout.strip() if revision.returncode == 0 else "unavailable",
-        "working_tree_dirty": dirty.returncode != 0,
+        "working_tree_dirty": bool(status.stdout.strip()) if status.returncode == 0 else None,
     }
 
 
@@ -83,11 +86,18 @@ def _attach_provenance(output_path: Path, provenance: dict) -> None:
     payload = json.loads(output_path.read_text(encoding="utf-8"))
     metadata = payload.setdefault("metadata", {})
     record = dict(provenance)
+    if metadata.get("shader_resolution") != "build_directory_only":
+        raise ValueError("Binary cannot guarantee shader provenance. Rebuild and select it with --binary.")
     shader_directory = Path(metadata.get("shader_binary_directory", ""))
-    if metadata.get("shader_binary_directory") and shader_directory.is_dir():
-        shader_files = list(shader_directory.rglob("*.spv"))
-        record["shader_bundle_sha256"] = _hash_files(shader_files, shader_directory)
-        record["shader_bundle_file_count"] = len(shader_files)
+    if not shader_directory.is_absolute() or not shader_directory.is_dir():
+        raise ValueError("Raw export lacks a valid absolute shader bundle directory.")
+    shader_files = [path for path in shader_directory.glob("*.spv") if path.is_file()]
+    expected = {p.name + ".spv" for p in (ROOT / "shaders").rglob("*") if p.suffix in {".comp", ".vert", ".frag"}}
+    missing = expected.difference(p.name for p in shader_files)
+    if not expected or missing:
+        raise ValueError(f"Incomplete shader bundle at {shader_directory}. Rebuild missing modules: {sorted(missing)}")
+    record["shader_bundle_sha256"] = _hash_files(shader_files, shader_directory)
+    record["shader_bundle_file_count"] = len(shader_files)
     metadata["provenance"] = record
     output_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
@@ -100,17 +110,12 @@ def _run_one_collection(binary: Path, provenance: dict, experiment_id: str, benc
     output_path.parent.mkdir(parents=True, exist_ok=True)
     print(f"[info] Experiment {experiment_id} (size={run_size})", flush=True)
 
-    benchmark_cmd = [
-        str(binary),
-        "--experiment",
-        experiment_id,
-        *benchmark_args,
-        "--output",
-        str(output_path),
-    ]
-
-    _run_command(benchmark_cmd)
-    _attach_provenance(output_path, provenance)
+    # Keep the last complete export if a stale build runs or its shader bundle is incomplete.
+    with tempfile.TemporaryDirectory(dir=output_path.parent, prefix=".collection-") as directory:
+        candidate = Path(directory) / output_path.name
+        _run_command([str(binary), "--experiment", experiment_id, *benchmark_args, "--output", str(candidate)])
+        _attach_provenance(candidate, provenance)
+        candidate.replace(output_path)
 
     if collect:
         collect_cmd = [sys.executable, str(config.collect_script), "--input", str(output_path)]
@@ -248,7 +253,7 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
-    except FileNotFoundError as exc:
+    except (OSError, ValueError) as exc:
         print(f"[error] {exc}", file=sys.stderr)
         raise SystemExit(2) from exc
     except subprocess.CalledProcessError as exc:

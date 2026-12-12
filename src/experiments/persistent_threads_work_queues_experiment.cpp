@@ -2,6 +2,7 @@
 
 #include "utils/buffer_utils.hpp"
 #include "utils/experiment_metrics.hpp"
+#include "utils/input_digest.hpp"
 #include "utils/vulkan_compute_utils.hpp"
 #include "vulkan_context.hpp"
 
@@ -13,6 +14,7 @@
 #include <iostream>
 #include <limits>
 #include <random>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -90,6 +92,8 @@ static_assert(sizeof(PushConstants) == (sizeof(uint32_t) * 4U));
 struct PreparedCaseData {
     std::vector<uint32_t> task_costs;
     std::vector<uint32_t> expected_outputs;
+    uint64_t input_digest = 0U;
+    uint64_t total_task_iterations = 0U;
     double average_iterations = 0.0;
 };
 
@@ -205,6 +209,8 @@ PreparedCaseData prepare_case_data(DistributionKind distribution, uint32_t task_
     }
 
     prepared.average_iterations = task_count == 0U ? 0.0 : static_cast<double>(iteration_total) / task_count;
+    prepared.total_task_iterations = iteration_total;
+    prepared.input_digest = ExperimentMetrics::input_digest(std::as_bytes(std::span{prepared.task_costs}));
     return prepared;
 }
 
@@ -498,6 +504,8 @@ void record_case_notes(std::string& notes, SchedulingMode mode, DistributionKind
                 "queue_claim_tasks=" + std::to_string(mode == SchedulingMode::PersistentQueue ? kWorkgroupSize : 0U));
     append_note(notes, "persistent_worker_threads=" + std::to_string(worker_threads));
     append_note(notes, "average_iterations_per_task=" + std::to_string(prepared.average_iterations));
+    append_note(notes, "input_digest=" + std::to_string(prepared.input_digest));
+    append_note(notes, "total_task_iterations=" + std::to_string(prepared.total_task_iterations));
     append_note(notes, "logical_payload_bytes=" + std::to_string(logical_payload_bytes));
     append_note(notes, "estimated_global_total_bytes=" + std::to_string(estimated_global_total_bytes));
     append_note(notes, "gbps_mode=estimated_global_bytes");
@@ -514,7 +522,7 @@ void record_case_notes(std::string& notes, SchedulingMode mode, DistributionKind
 
 bool run_case(VulkanContext& context, const BenchmarkRunner& runner, const PipelineResources& pipeline_resources,
               const BufferResources& buffers, SchedulingMode mode, DistributionKind distribution, uint32_t task_count,
-              uint32_t pattern_seed, uint32_t max_dispatch_groups_x,
+              const PreparedCaseData& prepared, uint32_t max_dispatch_groups_x,
               PersistentThreadsWorkQueuesExperimentOutput& output, bool verbose_progress) {
     auto* task_costs = static_cast<uint32_t*>(buffers.task_costs_mapped_ptr);
     auto* output_values = static_cast<uint32_t*>(buffers.output_mapped_ptr);
@@ -525,7 +533,6 @@ bool run_case(VulkanContext& context, const BenchmarkRunner& runner, const Pipel
         return false;
     }
 
-    const PreparedCaseData prepared = prepare_case_data(distribution, task_count, pattern_seed);
     std::copy(prepared.task_costs.begin(), prepared.task_costs.begin() + task_count, task_costs);
     const bool input_valid = validate_input_values(task_costs, prepared.task_costs, task_count);
 
@@ -671,14 +678,14 @@ run_persistent_threads_work_queues_experiment(VulkanContext& context, const Benc
     }
 
     const std::vector<uint32_t> problem_sizes = build_problem_sizes(max_task_count);
-    for (const auto& scheduling : kSchedulingDescriptors) {
-        for (const auto& distribution : kDistributionDescriptors) {
-            for (uint32_t task_count : problem_sizes) {
-                const uint32_t seed = config.pattern_seed ^ (task_count * 0x9E3779B9U) ^
-                                      (static_cast<uint32_t>(scheduling.mode) * 0x7F4A7C15U) ^
-                                      (static_cast<uint32_t>(distribution.kind) * 0x85EBCA6BU);
-                if (!run_case(context, runner, pipeline, buffers, scheduling.mode, distribution.kind, task_count, seed,
-                              max_dispatch_groups_x, output, config.verbose_progress)) {
+    for (const auto& distribution : kDistributionDescriptors) {
+        for (uint32_t task_count : problem_sizes) {
+            const uint32_t seed = config.pattern_seed ^ (task_count * 0x9E3779B9U) ^
+                                  (static_cast<uint32_t>(distribution.kind) * 0x85EBCA6BU);
+            const PreparedCaseData prepared = prepare_case_data(distribution.kind, task_count, seed);
+            for (const auto& scheduling : kSchedulingDescriptors) {
+                if (!run_case(context, runner, pipeline, buffers, scheduling.mode, distribution.kind, task_count,
+                              prepared, max_dispatch_groups_x, output, config.verbose_progress)) {
                     output.all_points_correct = false;
                 }
             }

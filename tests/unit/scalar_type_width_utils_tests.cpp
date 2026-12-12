@@ -47,6 +47,17 @@ TEST(ScalarTypeWidthUtilsTests, PackedCountsDoNotOverflowAtUint32Limit) {
     EXPECT_EQ(ScalarTypeWidthUtils::buffer_size_for_variant(WidthVariant::kU8, kCount), VkDeviceSize{4294967296ULL});
 }
 
+TEST(ScalarTypeWidthUtilsTests, BudgetAccountsForAllPackedBuffersWithoutOverflow) {
+    using ScalarTypeWidthUtils::max_elements_for_budget;
+    EXPECT_EQ(max_elements_for_budget(0U), 0U);
+    EXPECT_EQ(max_elements_for_budget(19U), 0U);
+    EXPECT_EQ(max_elements_for_budget(20U), 1U);
+    EXPECT_EQ(max_elements_for_budget(51U), 3U);
+    EXPECT_EQ(max_elements_for_budget(52U), 4U);
+    EXPECT_EQ(max_elements_for_budget(16ULL << 30U), 1321528398U);
+    EXPECT_EQ(max_elements_for_budget(std::numeric_limits<VkDeviceSize>::max()), std::numeric_limits<uint32_t>::max());
+}
+
 TEST(ScalarTypeWidthUtilsTests, StorageBytesPerElementMatchesVariantWidth) {
     EXPECT_DOUBLE_EQ(ScalarTypeWidthUtils::storage_bytes_per_element(WidthVariant::kFp32), 4.0);
     EXPECT_DOUBLE_EQ(ScalarTypeWidthUtils::storage_bytes_per_element(WidthVariant::kU32), 4.0);
@@ -101,6 +112,32 @@ TEST(ScalarTypeWidthUtilsTests, HalfConversionHandlesCommonValues) {
     EXPECT_FLOAT_EQ(ScalarTypeWidthUtils::half_bits_to_float(0xC000U), -2.0F);
     EXPECT_TRUE(std::isinf(ScalarTypeWidthUtils::half_bits_to_float(0x7C00U)));
     EXPECT_TRUE(std::isinf(ScalarTypeWidthUtils::half_bits_to_float(0xFC00U)));
+}
+
+TEST(ScalarTypeWidthUtilsTests, HalfConversionRoundsTiesToEvenIncludingSubnormalBoundaries) {
+    using ScalarTypeWidthUtils::float_to_half_bits;
+    EXPECT_EQ(float_to_half_bits(0.0F), 0x0000U);
+    EXPECT_EQ(float_to_half_bits(-0.0F), 0x8000U);
+    EXPECT_EQ(float_to_half_bits(0x1p-25F), 0x0000U);
+    EXPECT_EQ(float_to_half_bits(std::nextafter(0x1p-25F, 1.0F)), 0x0001U);
+    EXPECT_EQ(float_to_half_bits(-0x1p-24F), 0x8001U);
+    EXPECT_EQ(float_to_half_bits(0x1.8p-24F), 0x0002U);
+    EXPECT_EQ(float_to_half_bits(0x1.4p-23F), 0x0002U);
+    EXPECT_EQ(float_to_half_bits(0x1.ff8p-15F), 0x03FFU);
+    EXPECT_EQ(float_to_half_bits(0x1.ffcp-15F), 0x0400U);
+    EXPECT_EQ(float_to_half_bits(0x1p-14F), 0x0400U);
+    EXPECT_EQ(float_to_half_bits(0x1.002p0F), 0x3C00U);
+    EXPECT_EQ(float_to_half_bits(0x1.006p0F), 0x3C02U);
+    EXPECT_EQ(float_to_half_bits(65504.0F), 0x7BFFU);
+    EXPECT_EQ(float_to_half_bits(65520.0F), 0x7C00U);
+}
+
+TEST(ScalarTypeWidthUtilsTests, SmallSeedRemainsFiniteAndCloseToFp32Reference) {
+    constexpr uint32_t kIndex = 19653U;
+    EXPECT_EQ(ScalarTypeWidthUtils::float_to_half_bits(ScalarTypeWidthUtils::make_seed_scalar(kIndex)), 0x0055U);
+    const float fp16 = ScalarTypeWidthUtils::expected_variant_value(WidthVariant::kFp16Storage, kIndex);
+    const float fp32 = ScalarTypeWidthUtils::expected_variant_value(WidthVariant::kFp32, kIndex);
+    EXPECT_NEAR(fp16, fp32, 0x1p-18F);
 }
 
 TEST(ScalarTypeWidthUtilsTests, QuantizeU16AndDequantizeU16ClampAndRound) {

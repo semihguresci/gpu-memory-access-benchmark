@@ -10,7 +10,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <iostream>
 #include <limits>
 #include <string>
@@ -29,7 +28,6 @@ constexpr uint32_t kLiveBufferCount = 6U;
 constexpr uint32_t kInputPatternMultiplier = 17U;
 constexpr uint32_t kInputPatternOffset = 23U;
 constexpr uint32_t kInputPatternModulus = 251U;
-constexpr uint32_t kOutputSentinelValue = 0xA5A5A5A5U;
 // Reuse-amortization axis: upload once, run K identical dispatches, read back
 // once. The base variants are the K = 1 case and keep their historical names.
 constexpr std::array<uint32_t, 4> kReuseKernelCounts = {2U, 4U, 16U, 64U};
@@ -123,36 +121,20 @@ uint32_t transform_value(uint32_t input_value, uint32_t index) {
     return ((input_value ^ (index * 1664525U)) + 1013904223U);
 }
 
-void fill_input_values(uint32_t* values, uint32_t logical_count) {
+// Each epoch changes every input word. The transform is bijective for a fixed
+// index, so a previous dispatch cannot satisfy the next iteration's oracle.
+void prepare_iteration(uint32_t* input, uint32_t* output, uint32_t logical_count, uint32_t epoch) {
     for (uint32_t index = 0U; index < logical_count; ++index) {
-        values[index] = input_pattern_value(index);
+        const uint32_t value = input_pattern_value(index) ^ epoch;
+        input[index] = value;
+        output[index] = ~transform_value(value, index);
     }
 }
 
-void fill_output_values(uint32_t* values, uint32_t logical_count) {
-    std::fill_n(values, logical_count, kOutputSentinelValue);
-}
-
-bool validate_input_values(const uint32_t* values, uint32_t logical_count) {
+bool validate_iteration(const uint32_t* input, const uint32_t* output, uint32_t logical_count, uint32_t epoch) {
     for (uint32_t index = 0U; index < logical_count; ++index) {
-        if (values[index] != input_pattern_value(index)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-std::vector<uint32_t> build_reference_values(const uint32_t* input_values, uint32_t logical_count) {
-    std::vector<uint32_t> reference(logical_count, 0U);
-    for (uint32_t index = 0U; index < logical_count; ++index) {
-        reference[index] = transform_value(input_values[index], index);
-    }
-    return reference;
-}
-
-bool validate_output_values(const uint32_t* output_values, const std::vector<uint32_t>& reference_values) {
-    for (std::size_t index = 0; index < reference_values.size(); ++index) {
-        if (output_values[index] != reference_values[index]) {
+        const uint32_t value = input_pattern_value(index) ^ epoch;
+        if (input[index] != value || output[index] != transform_value(value, index)) {
             return false;
         }
     }
@@ -423,7 +405,7 @@ double run_readback_copy(VulkanContext& context, const BufferResource& src_buffe
 
 void record_case_notes(std::string& notes, const VariantDescriptor& descriptor, const BufferResources& buffers,
                        uint32_t logical_count, std::size_t scratch_size_bytes, double upload_ms, double dispatch_ms,
-                       double readback_ms, bool correctness_pass, bool timing_ok) {
+                       double readback_ms, bool correctness_pass) {
     const uint32_t active_buffer_count = descriptor.kind == VariantKind::HostVisibleDirect ? 2U : 4U;
     const VkDeviceSize span_bytes = compute_span_bytes(logical_count);
     const std::array<std::pair<const char*, const BufferResource*>, kLiveBufferCount> live_buffers = {{
@@ -460,7 +442,9 @@ void record_case_notes(std::string& notes, const VariantDescriptor& descriptor, 
     append_note(notes, "allocated_memory_bytes=" + std::to_string(allocated_memory_bytes));
     append_note(notes, "scratch_budget_scope=buffer_payload_excludes_allocation_padding");
     append_note(notes, "physical_residency_measured=false");
-    std::string gpu_time_scope = "sum_of_upload_kernel_readback_timestamps";
+    std::string gpu_time_scope = descriptor.kind == VariantKind::HostVisibleDirect
+                                     ? "dispatch_timestamps"
+                                     : "sum_of_upload_kernel_readback_timestamps";
     if (descriptor.reuse_kernel_count > 1U) {
         gpu_time_scope = descriptor.kind == VariantKind::HostVisibleDirect
                              ? std::string("dispatch_chain_timestamps")
@@ -473,15 +457,6 @@ void record_case_notes(std::string& notes, const VariantDescriptor& descriptor, 
     append_note(notes, "readback_ms=" + std::to_string(readback_ms));
     append_note(notes, "payload_bytes_per_element=8");
     append_note(notes, "gbps_basis=useful_kernel_payload_over_gpu_path_time");
-    if (!std::isfinite(upload_ms)) {
-        append_note(notes, "upload_ms_non_finite");
-    }
-    if (!std::isfinite(readback_ms)) {
-        append_note(notes, "readback_ms_non_finite");
-    }
-    if (!timing_ok) {
-        append_note(notes, "gpu_path_ms_non_finite");
-    }
     if (!correctness_pass) {
         append_note(notes, "correctness_mismatch");
     }
@@ -489,14 +464,14 @@ void record_case_notes(std::string& notes, const VariantDescriptor& descriptor, 
 
 bool run_case(VulkanContext& context, const BenchmarkRunner& runner, const BufferResources& buffers,
               const PipelineResources& pipeline_resources, const VariantDescriptor& descriptor, uint32_t logical_count,
-              const std::vector<uint32_t>& reference_values, std::size_t scratch_size_bytes,
+              uint32_t first_epoch, std::size_t scratch_size_bytes,
               DeviceLocalVsHostVisibleHeapPlacementExperimentOutput& output, bool verbose_progress) {
-    auto* host_src_values = static_cast<uint32_t*>(buffers.host_src_mapped_ptr);
-    auto* host_dst_values = static_cast<uint32_t*>(buffers.host_dst_mapped_ptr);
-    auto* staging_src_values = static_cast<uint32_t*>(buffers.staging_src_mapped_ptr);
-    auto* staging_dst_values = static_cast<uint32_t*>(buffers.staging_dst_mapped_ptr);
-    if (host_src_values == nullptr || host_dst_values == nullptr || staging_src_values == nullptr ||
-        staging_dst_values == nullptr) {
+    const bool staged = descriptor.kind == VariantKind::DeviceLocalStaged;
+    auto* input = static_cast<uint32_t*>(staged ? buffers.staging_src_mapped_ptr : buffers.host_src_mapped_ptr);
+    auto* destination = static_cast<uint32_t*>(staged ? buffers.staging_dst_mapped_ptr : buffers.host_dst_mapped_ptr);
+    const VkDescriptorSet descriptor_set =
+        staged ? pipeline_resources.device_descriptor_set : pipeline_resources.host_descriptor_set;
+    if (input == nullptr || destination == nullptr) {
         std::cerr << "[" << kExperimentId << "] Missing mapped buffer pointer for variant=" << descriptor.variant_name
                   << ".\n";
         return false;
@@ -504,88 +479,55 @@ bool run_case(VulkanContext& context, const BenchmarkRunner& runner, const Buffe
 
     std::vector<double> gpu_path_samples;
     gpu_path_samples.reserve(static_cast<std::size_t>(std::max(0, runner.timed_iterations())));
-    const uint64_t payload_bytes =
-        static_cast<uint64_t>(logical_count) * sizeof(uint32_t) * 2U * descriptor.reuse_kernel_count;
     const uint32_t kernel_count = descriptor.reuse_kernel_count;
+    const uint64_t payload_bytes = static_cast<uint64_t>(logical_count) * sizeof(uint32_t) * 2U * kernel_count;
 
-    for (int warmup = 0; warmup < runner.warmup_iterations(); ++warmup) {
-        if (descriptor.kind == VariantKind::HostVisibleDirect) {
-            fill_input_values(host_src_values, logical_count);
-            fill_output_values(host_dst_values, logical_count);
-            const double dispatch_ms = run_kernel_chain(
-                context, pipeline_resources, pipeline_resources.host_descriptor_set, logical_count, kernel_count);
-            const bool dispatch_ok = std::isfinite(dispatch_ms);
-            const bool data_ok = dispatch_ok && validate_input_values(host_src_values, logical_count) &&
-                                 validate_output_values(host_dst_values, reference_values);
-            if (verbose_progress) {
-                std::cout << "[" << kExperimentId << "] warmup " << (warmup + 1) << "/" << runner.warmup_iterations()
-                          << " variant=" << descriptor.variant_name << ", dispatch_ms=" << dispatch_ms
-                          << ", correctness=" << ((dispatch_ok && data_ok) ? "pass" : "fail") << "\n";
-            }
-        } else {
-            fill_input_values(staging_src_values, logical_count);
-            fill_output_values(staging_dst_values, logical_count);
-            const double upload_ms = run_upload_copy(context, buffers.staging_src_buffer, buffers.device_src_buffer);
-            const double dispatch_ms = run_kernel_chain(
-                context, pipeline_resources, pipeline_resources.device_descriptor_set, logical_count, kernel_count);
-            const double readback_ms =
-                run_readback_copy(context, buffers.device_dst_buffer, buffers.staging_dst_buffer);
-            const bool timing_ok = std::isfinite(upload_ms) && std::isfinite(dispatch_ms) && std::isfinite(readback_ms);
-            const bool data_ok = timing_ok && validate_input_values(staging_src_values, logical_count) &&
-                                 validate_output_values(staging_dst_values, reference_values);
-            if (verbose_progress) {
-                std::cout << "[" << kExperimentId << "] warmup " << (warmup + 1) << "/" << runner.warmup_iterations()
-                          << " variant=" << descriptor.variant_name << ", upload_ms=" << upload_ms
-                          << ", dispatch_ms=" << dispatch_ms << ", readback_ms=" << readback_ms
-                          << ", correctness=" << ((timing_ok && data_ok) ? "pass" : "fail") << "\n";
-            }
+    uint32_t epoch = first_epoch;
+    for (int iteration = -std::max(0, runner.warmup_iterations()); iteration < runner.timed_iterations();
+         ++iteration, ++epoch) {
+        // GPU time excludes CPU preparation and validation. Both are part of the harness wall clock.
+        const auto start = std::chrono::steady_clock::now();
+        prepare_iteration(input, destination, logical_count, epoch);
+        const double upload_ms =
+            staged ? run_upload_copy(context, buffers.staging_src_buffer, buffers.device_src_buffer) : 0.0;
+        if (!std::isfinite(upload_ms)) {
+            std::cerr << "[" << kExperimentId << "] Upload failed for " << descriptor.variant_name << ".\n";
+            return false;
         }
-    }
-
-    for (int iteration = 0; iteration < runner.timed_iterations(); ++iteration) {
-        // This wall-clock scope intentionally includes CPU fill and validation.
-        // The headline gpu_ms/gbps fields below use gpu_path_ms instead.
-        const auto start = std::chrono::high_resolution_clock::now();
-        double upload_ms = 0.0;
-        double chain_ms = std::numeric_limits<double>::quiet_NaN();
-        double readback_ms = 0.0;
-        double gpu_path_ms = std::numeric_limits<double>::quiet_NaN();
-        bool correctness_pass = false;
-        bool timing_ok = false;
-
-        if (descriptor.kind == VariantKind::HostVisibleDirect) {
-            fill_input_values(host_src_values, logical_count);
-            fill_output_values(host_dst_values, logical_count);
-            chain_ms = run_kernel_chain(context, pipeline_resources, pipeline_resources.host_descriptor_set,
-                                        logical_count, kernel_count);
-            timing_ok = std::isfinite(chain_ms);
-            gpu_path_ms = chain_ms;
-            correctness_pass = timing_ok && validate_input_values(host_src_values, logical_count) &&
-                               validate_output_values(host_dst_values, reference_values);
-        } else {
-            fill_input_values(staging_src_values, logical_count);
-            fill_output_values(staging_dst_values, logical_count);
-            upload_ms = run_upload_copy(context, buffers.staging_src_buffer, buffers.device_src_buffer);
-            chain_ms = run_kernel_chain(context, pipeline_resources, pipeline_resources.device_descriptor_set,
-                                        logical_count, kernel_count);
-            readback_ms = run_readback_copy(context, buffers.device_dst_buffer, buffers.staging_dst_buffer);
-            timing_ok = std::isfinite(upload_ms) && std::isfinite(chain_ms) && std::isfinite(readback_ms);
-            if (timing_ok) {
-                gpu_path_ms = upload_ms + chain_ms + readback_ms;
-            }
-            correctness_pass = timing_ok && validate_input_values(staging_src_values, logical_count) &&
-                               validate_output_values(staging_dst_values, reference_values);
+        const double chain_ms =
+            run_kernel_chain(context, pipeline_resources, descriptor_set, logical_count, kernel_count);
+        if (!std::isfinite(chain_ms)) {
+            std::cerr << "[" << kExperimentId << "] Dispatch failed for " << descriptor.variant_name << ".\n";
+            return false;
         }
-
-        const auto end = std::chrono::high_resolution_clock::now();
-        const std::chrono::duration<double, std::milli> end_to_end_ms = end - start;
-        output.all_points_correct = output.all_points_correct && correctness_pass;
+        const double readback_ms =
+            staged ? run_readback_copy(context, buffers.device_dst_buffer, buffers.staging_dst_buffer) : 0.0;
+        if (!std::isfinite(readback_ms)) {
+            std::cerr << "[" << kExperimentId << "] Readback failed for " << descriptor.variant_name << ".\n";
+            return false;
+        }
+        const double gpu_path_ms = upload_ms + chain_ms + readback_ms;
+        const bool correctness_pass = validate_iteration(input, destination, logical_count, epoch);
+        const std::chrono::duration<double, std::milli> end_to_end_ms = std::chrono::steady_clock::now() - start;
+        if (!correctness_pass) {
+            output.all_points_correct = false;
+            std::cerr << "[" << kExperimentId << "] Output mismatch for " << descriptor.variant_name
+                      << " at input epoch " << epoch << ".\n";
+        }
+        if (iteration < 0) {
+            if (verbose_progress) {
+                std::cout << "[" << kExperimentId << "] warmup variant=" << descriptor.variant_name
+                          << ", input_epoch=" << epoch << ", gpu_path_ms=" << gpu_path_ms << "\n";
+            }
+            continue;
+        }
         gpu_path_samples.push_back(gpu_path_ms);
-
         std::string notes;
+        append_note(notes, "oracle=per_iteration_input_epoch");
+        append_note(notes, "input_epoch=" + std::to_string(epoch));
         append_note(notes, "host_read_dependency=shader_or_transfer_to_host_in_measured_gpu_stages");
         record_case_notes(notes, descriptor, buffers, logical_count, scratch_size_bytes, upload_ms, chain_ms,
-                          readback_ms, correctness_pass, timing_ok);
+                          readback_ms, correctness_pass);
 
         output.rows.push_back(BenchmarkMeasurementRow{
             .experiment_id = kExperimentId,
@@ -650,16 +592,6 @@ DeviceLocalVsHostVisibleHeapPlacementExperimentOutput run_device_local_vs_host_v
         return output;
     }
 
-    auto* host_src_values = static_cast<uint32_t*>(buffers.host_src_mapped_ptr);
-    if (host_src_values == nullptr) {
-        std::cerr << "[" << kExperimentId << "] Missing mapped host source buffer pointer.\n";
-        destroy_buffer_resources(context, buffers);
-        output.all_points_correct = false;
-        return output;
-    }
-    fill_input_values(host_src_values, logical_count);
-    const std::vector<uint32_t> reference_values = build_reference_values(host_src_values, logical_count);
-
     PipelineResources pipeline_resources{};
     if (!create_pipeline_resources(context, shader_path, buffers, pipeline_resources)) {
         destroy_pipeline_resources(context, pipeline_resources);
@@ -669,10 +601,18 @@ DeviceLocalVsHostVisibleHeapPlacementExperimentOutput run_device_local_vs_host_v
     }
 
     const std::vector<VariantDescriptor> descriptors = build_variant_descriptors();
+    // Direct and staged cases run in matched pairs. Continue the epoch sequence
+    // across pairs, including when a run has zero warmups and just one sample.
+    uint32_t first_epoch = 0U;
     for (const VariantDescriptor& descriptor : descriptors) {
-        if (!run_case(context, runner, buffers, pipeline_resources, descriptor, logical_count, reference_values,
+        if (!run_case(context, runner, buffers, pipeline_resources, descriptor, logical_count, first_epoch,
                       config.scratch_size_bytes, output, config.verbose_progress)) {
             output.all_points_correct = false;
+            break;
+        }
+        if (descriptor.kind == VariantKind::DeviceLocalStaged) {
+            first_epoch += static_cast<uint32_t>(std::max(0, runner.warmup_iterations())) +
+                           static_cast<uint32_t>(std::max(0, runner.timed_iterations()));
         }
     }
 

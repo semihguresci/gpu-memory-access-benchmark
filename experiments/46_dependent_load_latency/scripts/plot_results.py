@@ -62,14 +62,14 @@ def main() -> None:
         subset = latency[latency["variant"] == variant].sort_values("problem_size")
         ax.plot(
             subset["problem_size"],
-            subset["ns_per_dependent_load_median"],
+            subset["ns_per_requested_load_median"],
             marker="o",
             linewidth=2.0,
             label=variant,
         )
-    ax.set_title("Experiment 46: Effective Dependent-Load Latency")
+    ax.set_title("Experiment 46 · Aggregate time per requested table load")
     ax.set_xlabel("pointer-table problem size (elements)")
-    ax.set_ylabel("ns per dependent load (median)")
+    ax.set_ylabel("ns per requested load (median)")
     ax.grid(True, alpha=0.3)
     ax.legend()
     fig.tight_layout()

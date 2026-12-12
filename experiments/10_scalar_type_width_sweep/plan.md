@@ -15,12 +15,14 @@
 
 ## 4. Method
 - Run the same logical scalar update across several storage representations.
+- Fit all five buffers in the total scratch budget, rounding packed storage up to whole 32-bit words.
+- Round FP16 inputs to nearest with ties to even, including subnormal values. Reject any encoded seed outside the finite unit interval before dispatch.
 - Use tolerance-aware validation so runtime gains can be interpreted together with numerical loss.
 
 ## 5. Outputs
 - Median GPU time by representation.
 - Throughput and effective GB/s.
-- Maximum and mean error for reduced-precision variants.
+- Maximum and mean absolute error against the representation-specific oracle, plus maximum absolute and RMS error against FP32.
 
 ## 6. Interpretation
 - Narrower formats only help when bandwidth savings exceed conversion overhead and precision cost.

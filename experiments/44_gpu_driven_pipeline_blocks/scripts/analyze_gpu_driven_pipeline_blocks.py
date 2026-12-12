@@ -62,6 +62,15 @@ def _quantile_95(series: pd.Series) -> float:
 
 
 def _build_summary(frame: pd.DataFrame) -> pd.DataFrame:
+    frame = frame.copy()
+    for field in ("estimated_global_total_bytes", "visible_count", "logical_payload_bytes"):
+        frame[field] = pd.to_numeric(frame["notes"].str.extract(rf"(?:^|;){field}=([0-9]+)(?:;|$)", expand=False))
+    staged = frame["variant"] == "staged_three_dispatch"
+    expected = (32 * frame["problem_size"] + 4 * frame["visible_count"]).where(staged, 16 * frame["problem_size"])
+    if ((frame["logical_payload_bytes"] != 8 * frame["problem_size"]).any()
+            or (frame["estimated_global_total_bytes"] != expected).any() or (frame["gpu_ms"] <= 0).any()):
+        raise ValueError("Invalid pipeline timing or traffic metadata.")
+    frame["estimated_request_gbps"] = frame["estimated_global_total_bytes"] / (frame["gpu_ms"] * 1.0e6)
     return (
         frame.groupby(["variant", "problem_size"], as_index=False)
         .agg(
@@ -71,7 +80,8 @@ def _build_summary(frame: pd.DataFrame) -> pd.DataFrame:
             gpu_ms_median=("gpu_ms", "median"),
             gpu_ms_p95=("gpu_ms", _quantile_95),
             throughput_median=("throughput", "median"),
-            gbps_median=("gbps", "median"),
+            useful_payload_gbps_median=("gbps", "median"),
+            estimated_request_gbps_median=("estimated_request_gbps", "median"),
         )
         .sort_values(["problem_size", "variant"])
         .reset_index(drop=True)
@@ -80,18 +90,20 @@ def _build_summary(frame: pd.DataFrame) -> pd.DataFrame:
 
 def _build_relative(summary: pd.DataFrame) -> pd.DataFrame:
     baseline = summary[summary["variant"] == "staged_three_dispatch"][
-        ["problem_size", "gpu_ms_median", "throughput_median", "gbps_median"]
+        ["problem_size", "gpu_ms_median", "throughput_median", "estimated_request_gbps_median"]
     ].rename(
         columns={
             "gpu_ms_median": "baseline_gpu_ms_median",
             "throughput_median": "baseline_throughput_median",
-            "gbps_median": "baseline_gbps_median",
+            "estimated_request_gbps_median": "baseline_request_gbps_median",
         }
     )
     relative = summary.merge(baseline, on="problem_size", how="inner")
     relative["slowdown_vs_staged"] = relative["gpu_ms_median"] / relative["baseline_gpu_ms_median"]
     relative["throughput_ratio_vs_staged"] = relative["throughput_median"] / relative["baseline_throughput_median"]
-    relative["gbps_ratio_vs_staged"] = relative["gbps_median"] / relative["baseline_gbps_median"]
+    relative["estimated_request_gbps_ratio_vs_staged"] = (
+        relative["estimated_request_gbps_median"] / relative["baseline_request_gbps_median"]
+    )
     return relative[
         [
             "variant",
@@ -101,8 +113,9 @@ def _build_relative(summary: pd.DataFrame) -> pd.DataFrame:
             "slowdown_vs_staged",
             "throughput_median",
             "throughput_ratio_vs_staged",
-            "gbps_median",
-            "gbps_ratio_vs_staged",
+            "useful_payload_gbps_median",
+            "estimated_request_gbps_median",
+            "estimated_request_gbps_ratio_vs_staged",
         ]
     ]
 

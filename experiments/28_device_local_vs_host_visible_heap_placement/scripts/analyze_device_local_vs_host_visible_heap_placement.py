@@ -58,9 +58,11 @@ def _load_frame(path: Path) -> tuple[pd.DataFrame, dict]:
     frame["placement"] = note_maps.map(lambda notes: notes.get("placement", "unknown"))
     frame["upload_ms"] = pd.to_numeric(note_maps.map(lambda notes: notes.get("upload_ms", "0")), errors="coerce")
     frame["readback_ms"] = pd.to_numeric(note_maps.map(lambda notes: notes.get("readback_ms", "0")), errors="coerce")
-    frame["resident_buffer_count"] = pd.to_numeric(
-        note_maps.map(lambda notes: notes.get("resident_buffer_count", "0")), errors="coerce"
-    )
+    # Legacy rows did not record the live/active distinction. Leave unknown counts empty.
+    for field in ("live_buffer_count", "active_buffer_count"):
+        frame[field] = pd.to_numeric(note_maps.map(lambda notes: notes.get(field))).astype("Int64")
+    frame["physical_residency_measured"] = note_maps.map(lambda notes: notes.get("physical_residency_measured"))
+    frame["chain_ms"] = pd.to_numeric(note_maps.map(lambda notes: notes.get("dispatch_ms")))
     frame["chain_kernel_count"] = pd.to_numeric(
         note_maps.map(lambda notes: notes.get("reuse_kernel_count")), errors="coerce"
     ).combine_first(frame["dispatch_count"]).astype("int64")
@@ -96,7 +98,10 @@ def _build_summary(frame: pd.DataFrame) -> pd.DataFrame:
             gbps_median=("gbps", "median"),
             upload_ms_median=("upload_ms", "median"),
             readback_ms_median=("readback_ms", "median"),
-            resident_buffer_count=("resident_buffer_count", "first"),
+            chain_ms_median=("chain_ms", "median"),
+            live_buffer_count=("live_buffer_count", "first"),
+            active_buffer_count=("active_buffer_count", "first"),
+            physical_residency_measured=("physical_residency_measured", "first"),
         )
         .sort_values(["problem_size", "variant"])
         .reset_index(drop=True)
@@ -161,16 +166,10 @@ def _build_stability(summary: pd.DataFrame) -> pd.DataFrame:
 
 
 def _build_reuse_amortization(summary: pd.DataFrame) -> pd.DataFrame:
-    """Per kernel-count comparison of per-kernel GPU path cost by payment policy.
-
-    For device_local_staged, upload and readback are paid once per group and the
-    K identical kernels amortize them; for host_visible_direct every kernel pays
-    full system-memory cost. Per-kernel GPU path time and the staged/direct
-    ratio locate the measured reuse crossover.
-    """
-    reuse = summary[summary["dispatch_count"].astype("Int64") > 1].copy()
-    reuse = reuse[reuse["chain_kernel_count"] == reuse["dispatch_count"]]
-    per_case = reuse[["variant", "placement", "problem_size", "chain_kernel_count", "gpu_ms_median"]].copy()
+    """Compare the full GPU path per kernel, including the K=1 baseline."""
+    if (summary["dispatch_count"] < 1).any() or (summary["chain_kernel_count"] != summary["dispatch_count"]).any():
+        raise ValueError("Invalid kernel count for reuse comparison.")
+    per_case = summary[["placement", "problem_size", "chain_kernel_count", "gpu_ms_median"]].copy()
     per_case["per_kernel_gpu_path_ms"] = per_case["gpu_ms_median"] / per_case["chain_kernel_count"]
     staged = per_case[per_case["placement"] == "device_local_staged"][
         ["chain_kernel_count", "problem_size", "gpu_ms_median", "per_kernel_gpu_path_ms"]
@@ -188,7 +187,11 @@ def _build_reuse_amortization(summary: pd.DataFrame) -> pd.DataFrame:
             "per_kernel_gpu_path_ms": "direct_per_kernel_gpu_path_ms",
         }
     )
-    amortization = staged.merge(direct, on=["chain_kernel_count", "problem_size"], how="inner")
+    amortization = staged.merge(
+        direct, on=["chain_kernel_count", "problem_size"], how="outer", validate="one_to_one", indicator=True
+    )
+    if (amortization["_merge"] != "both").any():
+        raise ValueError("Unmatched staged and direct measurements in reuse comparison.")
     amortization["staged_over_direct_per_kernel_ratio"] = (
         amortization["staged_per_kernel_gpu_path_ms"] / amortization["direct_per_kernel_gpu_path_ms"]
     )

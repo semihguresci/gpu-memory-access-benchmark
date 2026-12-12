@@ -151,15 +151,23 @@ void fill_u32_seed_values(uint32_t* values, uint32_t count) {
     }
 }
 
-void fill_fp16_seed_values(uint32_t* words, uint32_t count) {
+bool fill_fp16_seed_values(uint32_t* words, uint32_t count) {
     const uint32_t word_count = storage_units_for_variant(WidthVariant::kFp16Storage, count);
     std::fill(words, words + word_count, 0U);
 
     for (uint32_t index = 0U; index < count; ++index) {
         const uint32_t word_index = index / 2U;
         const uint32_t lane = index % 2U;
-        write_u16_lane(words[word_index], lane, float_to_half_bits(make_seed_scalar(index)));
+        const uint16_t encoded = float_to_half_bits(make_seed_scalar(index));
+        // All generated seeds must encode in [0, 1]. Reject infinities and
+        // NaNs before the shader and its CPU oracle can clamp them.
+        if (encoded > 0x3C00U) {
+            std::cerr << "[" << kExperimentId << "] Invalid FP16 seed at index " << index << ".\n";
+            return false;
+        }
+        write_u16_lane(words[word_index], lane, encoded);
     }
+    return true;
 }
 
 void fill_u16_seed_values(uint32_t* words, uint32_t count) {
@@ -387,7 +395,10 @@ void run_variant_case(VulkanContext& context, const BenchmarkRunner& runner, Wid
     dispatch_samples.reserve(static_cast<std::size_t>(std::max(0, runner.timed_iterations())));
 
     for (int warmup = 0; warmup < runner.warmup_iterations(); ++warmup) {
-        prepare_inputs(element_count);
+        if (!prepare_inputs(element_count)) {
+            output.all_points_correct = false;
+            return;
+        }
         const double dispatch_ms = run_dispatch(context, dispatch_elements, element_count, resources);
         const bool dispatch_ok = std::isfinite(dispatch_ms);
         const ValidationStats stats = dispatch_ok ? validate_outputs(element_count) : ValidationStats{.pass = false};
@@ -411,7 +422,10 @@ void run_variant_case(VulkanContext& context, const BenchmarkRunner& runner, Wid
     for (int iteration = 0; iteration < runner.timed_iterations(); ++iteration) {
         const auto start = std::chrono::high_resolution_clock::now();
 
-        prepare_inputs(element_count);
+        if (!prepare_inputs(element_count)) {
+            output.all_points_correct = false;
+            return;
+        }
         const double dispatch_ms = run_dispatch(context, dispatch_elements, element_count, resources);
         const bool dispatch_ok = std::isfinite(dispatch_ms);
         const ValidationStats stats = dispatch_ok ? validate_outputs(element_count) : ValidationStats{.pass = false};
@@ -606,6 +620,7 @@ run_scalar_type_width_sweep_experiment(VulkanContext& context, const BenchmarkRu
             context, runner, WidthVariant::kFp32, "fp32", element_count, fp32_resources,
             [&](uint32_t count) {
                 fill_fp32_seed_values(fp32_values, count);
+                return true;
             },
             [&](uint32_t count) {
                 return validate_fp32_values(fp32_values, count);
@@ -615,7 +630,7 @@ run_scalar_type_width_sweep_experiment(VulkanContext& context, const BenchmarkRu
         run_variant_case(
             context, runner, WidthVariant::kFp16Storage, "fp16_storage", element_count, fp16_resources,
             [&](uint32_t count) {
-                fill_fp16_seed_values(fp16_words, count);
+                return fill_fp16_seed_values(fp16_words, count);
             },
             [&](uint32_t count) {
                 return validate_fp16_values(fp16_words, count);
@@ -626,6 +641,7 @@ run_scalar_type_width_sweep_experiment(VulkanContext& context, const BenchmarkRu
             context, runner, WidthVariant::kU32, "u32", element_count, u32_resources,
             [&](uint32_t count) {
                 fill_u32_seed_values(u32_words, count);
+                return true;
             },
             [&](uint32_t count) {
                 return validate_u32_values(u32_words, count);
@@ -636,6 +652,7 @@ run_scalar_type_width_sweep_experiment(VulkanContext& context, const BenchmarkRu
             context, runner, WidthVariant::kU16, "u16", element_count, u16_resources,
             [&](uint32_t count) {
                 fill_u16_seed_values(u16_words, count);
+                return true;
             },
             [&](uint32_t count) {
                 return validate_u16_values(u16_words, count);
@@ -646,6 +663,7 @@ run_scalar_type_width_sweep_experiment(VulkanContext& context, const BenchmarkRu
             context, runner, WidthVariant::kU8, "u8", element_count, u8_resources,
             [&](uint32_t count) {
                 fill_u8_seed_values(u8_words, count);
+                return true;
             },
             [&](uint32_t count) {
                 return validate_u8_values(u8_words, count);

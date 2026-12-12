@@ -14,6 +14,7 @@
 - `keep_95`
 
 ## 4. Method
+- Check both the per-stage and descriptor-set storage-buffer limits against all six compute-visible bindings before allocating buffers.
 - Run the same compaction pipeline on deterministic inputs with different valid ratios.
 - Keep output semantics fixed and validate counts and compacted values after each run.
 - Compare stable three-stage compaction with unordered global atomic append; these intentionally have different ordering contracts, recorded in row notes.

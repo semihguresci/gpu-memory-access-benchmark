@@ -22,6 +22,7 @@ using ExperimentMetrics::compute_throughput_elements_per_second;
 
 constexpr const char* kExperimentId = "24_stream_compaction";
 constexpr uint32_t kWorkgroupSize = 256U;
+constexpr uint32_t kStorageBufferCount = 6U;
 constexpr uint32_t kDispatchCountAtomic = 1U;
 constexpr uint32_t kDispatchCountThreeStage = 3U;
 constexpr uint32_t kMaxBlockScanItemsPerThread = 12U;
@@ -352,7 +353,7 @@ bool create_descriptor_resources(VulkanContext& context, const BufferResources& 
     }
 
     const std::vector<VkDescriptorPoolSize> pool_sizes = {
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6U},
+        {.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = kStorageBufferCount},
     };
     if (!VulkanComputeUtils::create_descriptor_pool(context.device(), pool_sizes, 1U, out_resources.descriptor_pool)) {
         std::cerr << "Failed to create stream compaction descriptor pool.\n";
@@ -836,6 +837,13 @@ StreamCompactionExperimentOutput run_stream_compaction_experiment(VulkanContext&
 
     VkPhysicalDeviceProperties device_properties{};
     vkGetPhysicalDeviceProperties(context.physical_device(), &device_properties);
+    std::string descriptor_error;
+    if (!VulkanComputeUtils::validate_storage_buffer_descriptor_requirements(device_properties.limits,
+                                                                             kStorageBufferCount, descriptor_error)) {
+        std::cerr << "Stream compaction is unsupported on this device: " << descriptor_error << ".\n";
+        output.all_points_correct = false;
+        return output;
+    }
 
     const uint32_t logical_count =
         determine_logical_count(config.max_buffer_bytes, device_properties.limits.maxComputeWorkGroupCount[0]);

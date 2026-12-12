@@ -40,7 +40,6 @@ struct WritePipelineResources {
 
 struct NoopPipelineResources {
     VkShaderModule shader_module = VK_NULL_HANDLE;
-    VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
 };
 
@@ -97,11 +96,6 @@ void destroy_noop_pipeline_resources(VulkanContext& context, NoopPipelineResourc
     if (resources.pipeline != VK_NULL_HANDLE) {
         vkDestroyPipeline(context.device(), resources.pipeline, nullptr);
         resources.pipeline = VK_NULL_HANDLE;
-    }
-
-    if (resources.pipeline_layout != VK_NULL_HANDLE) {
-        vkDestroyPipelineLayout(context.device(), resources.pipeline_layout, nullptr);
-        resources.pipeline_layout = VK_NULL_HANDLE;
     }
 
     if (resources.shader_module != VK_NULL_HANDLE) {
@@ -186,19 +180,14 @@ bool create_write_pipeline_resources(VulkanContext& context, const std::string& 
 }
 
 bool create_noop_pipeline_resources(VulkanContext& context, const std::string& shader_path,
-                                    NoopPipelineResources& out_resources) {
+                                    VkPipelineLayout pipeline_layout, NoopPipelineResources& out_resources) {
     if (!VulkanComputeUtils::load_shader_module_from_file(context.device(), shader_path, out_resources.shader_module)) {
         std::cerr << "Failed to load no-op shader module from: " << shader_path << "\n";
         return false;
     }
 
-    if (!VulkanComputeUtils::create_pipeline_layout(context.device(), {}, out_resources.pipeline_layout)) {
-        std::cerr << "Failed to create no-op pipeline layout.\n";
-        return false;
-    }
-
-    if (!VulkanComputeUtils::create_compute_pipeline(context.device(), out_resources.shader_module,
-                                                     out_resources.pipeline_layout, "main", out_resources.pipeline)) {
+    if (!VulkanComputeUtils::create_compute_pipeline(context.device(), out_resources.shader_module, pipeline_layout,
+                                                     "main", out_resources.pipeline)) {
         std::cerr << "Failed to create no-op compute pipeline.\n";
         return false;
     }
@@ -216,10 +205,11 @@ double run_upload_stage(VulkanContext& context, const WritePipelineResources& re
     });
 }
 
-double run_dispatch_write_stage(VulkanContext& context, const WritePipelineResources& resources, VkDeviceSize bytes,
-                                uint32_t group_count_x, uint32_t dispatch_count) {
+// Both kernels use the same bindings, push constants and dependency sequence.
+double run_dispatch_stage(VulkanContext& context, const WritePipelineResources& resources, VkPipeline pipeline,
+                          VkDeviceSize bytes, uint32_t group_count_x, uint32_t dispatch_count) {
     return context.measure_gpu_time_ms([&](VkCommandBuffer command_buffer) {
-        vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, resources.pipeline);
+        vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
         vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, resources.pipeline_layout, 0U, 1U,
                                 &resources.descriptor_set, 0U, nullptr);
         const auto element_count = static_cast<uint32_t>(bytes / sizeof(float));
@@ -238,16 +228,6 @@ double run_dispatch_write_stage(VulkanContext& context, const WritePipelineResou
 
         VulkanComputeUtils::record_compute_write_to_transfer_read_barrier(command_buffer,
                                                                           resources.device_storage.buffer, bytes);
-    });
-}
-
-double run_dispatch_noop_stage(VulkanContext& context, const NoopPipelineResources& resources, uint32_t group_count_x,
-                               uint32_t dispatch_count) {
-    return context.measure_gpu_time_ms([&](VkCommandBuffer command_buffer) {
-        vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, resources.pipeline);
-        for (uint32_t dispatch_index = 0; dispatch_index < dispatch_count; ++dispatch_index) {
-            vkCmdDispatch(command_buffer, group_count_x, 1U, 1U);
-        }
     });
 }
 
@@ -365,7 +345,8 @@ DispatchBasicsExperimentOutput run_dispatch_basics_experiment(VulkanContext& con
     }
 
     NoopPipelineResources noop_resources{};
-    if (config.include_noop_variant && !create_noop_pipeline_resources(context, noop_shader_path, noop_resources)) {
+    if (config.include_noop_variant &&
+        !create_noop_pipeline_resources(context, noop_shader_path, write_resources.pipeline_layout, noop_resources)) {
         destroy_noop_pipeline_resources(context, noop_resources);
         destroy_write_pipeline_resources(context, write_resources);
         return output;
@@ -415,11 +396,12 @@ DispatchBasicsExperimentOutput run_dispatch_basics_experiment(VulkanContext& con
                 std::fill_n(upload_values, problem_size, kWriteSentinel);
 
                 const double upload_ms = run_upload_stage(context, write_resources, bytes);
-                const double dispatch_ms =
-                    run_dispatch_write_stage(context, write_resources, bytes, group_count_x, dispatch_count);
+                const double dispatch_ms = run_dispatch_stage(context, write_resources, write_resources.pipeline, bytes,
+                                                              group_count_x, dispatch_count);
                 const double readback_ms = run_readback_stage(context, write_resources, bytes);
 
                 if (!std::isfinite(upload_ms) || !std::isfinite(dispatch_ms) || !std::isfinite(readback_ms)) {
+                    output.all_points_correct = false;
                     std::cerr << "Warmup produced non-finite timing value in dispatch basics write path.\n";
                 }
 
@@ -439,8 +421,8 @@ DispatchBasicsExperimentOutput run_dispatch_basics_experiment(VulkanContext& con
 
                 const auto start = std::chrono::high_resolution_clock::now();
                 const double upload_ms = run_upload_stage(context, write_resources, bytes);
-                const double dispatch_ms =
-                    run_dispatch_write_stage(context, write_resources, bytes, group_count_x, dispatch_count);
+                const double dispatch_ms = run_dispatch_stage(context, write_resources, write_resources.pipeline, bytes,
+                                                              group_count_x, dispatch_count);
                 const double readback_ms = run_readback_stage(context, write_resources, bytes);
                 const auto end = std::chrono::high_resolution_clock::now();
 
@@ -451,7 +433,7 @@ DispatchBasicsExperimentOutput run_dispatch_basics_experiment(VulkanContext& con
                 const bool correctness = upload_ok && dispatch_ok && readback_ok && data_ok;
 
                 std::string notes;
-                append_note(notes, "timing_scope=dispatches_and_dependencies");
+                append_note(notes, "gpu_time_scope=matched_dispatches_and_dependencies");
                 append_note(notes, "inter_dispatch_dependencies=" + std::to_string(dispatch_count - 1U));
                 if (!upload_ok) {
                     append_note(notes, "upload_ms_non_finite");
@@ -519,11 +501,12 @@ DispatchBasicsExperimentOutput run_dispatch_basics_experiment(VulkanContext& con
                 std::fill_n(upload_values, problem_size, kNoopSentinel);
 
                 const double upload_ms = run_upload_stage(context, write_resources, bytes);
-                const double dispatch_ms =
-                    run_dispatch_noop_stage(context, noop_resources, group_count_x, dispatch_count);
+                const double dispatch_ms = run_dispatch_stage(context, write_resources, noop_resources.pipeline, bytes,
+                                                              group_count_x, dispatch_count);
                 const double readback_ms = run_readback_stage(context, write_resources, bytes);
 
                 if (!std::isfinite(upload_ms) || !std::isfinite(dispatch_ms) || !std::isfinite(readback_ms)) {
+                    output.all_points_correct = false;
                     std::cerr << "Warmup produced non-finite timing value in dispatch basics no-op path.\n";
                 }
 
@@ -543,8 +526,8 @@ DispatchBasicsExperimentOutput run_dispatch_basics_experiment(VulkanContext& con
 
                 const auto start = std::chrono::high_resolution_clock::now();
                 const double upload_ms = run_upload_stage(context, write_resources, bytes);
-                const double dispatch_ms =
-                    run_dispatch_noop_stage(context, noop_resources, group_count_x, dispatch_count);
+                const double dispatch_ms = run_dispatch_stage(context, write_resources, noop_resources.pipeline, bytes,
+                                                              group_count_x, dispatch_count);
                 const double readback_ms = run_readback_stage(context, write_resources, bytes);
                 const auto end = std::chrono::high_resolution_clock::now();
 
@@ -556,6 +539,8 @@ DispatchBasicsExperimentOutput run_dispatch_basics_experiment(VulkanContext& con
 
                 std::string notes;
                 append_note(notes, "no_payload_bytes");
+                append_note(notes, "gpu_time_scope=matched_dispatches_and_dependencies");
+                append_note(notes, "inter_dispatch_dependencies=" + std::to_string(dispatch_count - 1U));
                 if (!upload_ok) {
                     append_note(notes, "upload_ms_non_finite");
                 }

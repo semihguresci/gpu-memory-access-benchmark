@@ -124,21 +124,11 @@ def _load_rows(path: Path) -> tuple[pd.DataFrame, dict] | tuple[None, None]:
     frame["storage_bytes_per_particle"] = _extract_note_float(note_maps, "storage_bytes_per_particle")
     frame["logical_bytes_per_particle"] = _extract_note_float(note_maps, "logical_bytes_per_particle")
     frame["alignment_waste_ratio"] = _extract_note_float(note_maps, "alignment_waste_ratio")
-    frame["storage_to_logical_ratio"] = frame["storage_bytes_per_particle"] / frame["logical_bytes_per_particle"]
-
-    logical_bytes_total = (
-        frame["logical_bytes_per_particle"] * frame["problem_size"] * frame["dispatch_count"] * 2.0
-    )  # read + write
-    frame["logical_gbps"] = np.where(
-        frame["gpu_ms"] > 0.0,
-        logical_bytes_total / (frame["gpu_ms"] * 1.0e6),
-        np.nan,
-    )
-    frame["useful_bandwidth_ratio"] = np.where(
-        frame["gbps"] > 0.0,
-        frame["logical_gbps"] / frame["gbps"],
-        np.nan,
-    )
+    logical = frame["logical_bytes_per_particle"]
+    storage = frame["storage_bytes_per_particle"]
+    if not (np.isfinite(storage) & (logical > 0) & (logical <= storage)).all():
+        raise ValueError(f"{path}: invalid logical payload or storage stride.")
+    frame["record_payload_fraction"] = logical / storage
 
     metadata = payload.get("metadata", {})
     gpu_name = str(metadata.get("gpu_name", "unknown_gpu"))
@@ -227,8 +217,7 @@ def _build_summary(all_rows: pd.DataFrame) -> pd.DataFrame:
             end_to_end_ms_median=("end_to_end_ms", "median"),
             throughput_median=("throughput", "median"),
             gbps_median=("gbps", "median"),
-            logical_gbps_median=("logical_gbps", "median"),
-            useful_bandwidth_ratio_median=("useful_bandwidth_ratio", "median"),
+            record_payload_fraction=("record_payload_fraction", "median"),
             storage_bytes_per_particle_median=("storage_bytes_per_particle", "median"),
             logical_bytes_per_particle_median=("logical_bytes_per_particle", "median"),
             alignment_waste_ratio_median=("alignment_waste_ratio", "median"),
@@ -274,8 +263,7 @@ def _build_layout_overview(latest_summary: pd.DataFrame) -> pd.DataFrame:
             "alignment_waste_ratio_median",
             "gpu_ms_median",
             "gbps_median",
-            "logical_gbps_median",
-            "useful_bandwidth_ratio_median",
+            "record_payload_fraction",
         ]
     ].copy()
     overview = overview.rename(
@@ -285,9 +273,7 @@ def _build_layout_overview(latest_summary: pd.DataFrame) -> pd.DataFrame:
             "logical_bytes_per_particle_median": "logical_bytes_per_particle",
             "alignment_waste_ratio_median": "alignment_waste_ratio",
             "gpu_ms_median": "gpu_ms_at_largest_size",
-            "gbps_median": "gbps_at_largest_size",
-            "logical_gbps_median": "logical_gbps_at_largest_size",
-            "useful_bandwidth_ratio_median": "useful_bandwidth_ratio_at_largest_size",
+            "gbps_median": "useful_gbps_at_largest_size",
         }
     )
     return overview.sort_values("variant").reset_index(drop=True)
@@ -305,13 +291,11 @@ def _build_relative_to_std430(latest_summary: pd.DataFrame) -> pd.DataFrame:
         baseline_row = baseline.iloc[0]
         baseline_gpu_ms = float(baseline_row["gpu_ms_median"])
         baseline_gbps = float(baseline_row["gbps_median"])
-        baseline_logical_gbps = float(baseline_row["logical_gbps_median"])
 
         for _, row in frame.iterrows():
             variant = str(row["variant"])
             gpu_ms = float(row["gpu_ms_median"])
             gbps = float(row["gbps_median"])
-            logical_gbps = float(row["logical_gbps_median"])
 
             output_rows.append(
                 {
@@ -321,12 +305,6 @@ def _build_relative_to_std430(latest_summary: pd.DataFrame) -> pd.DataFrame:
                     "gpu_speedup_vs_std430": (baseline_gpu_ms / gpu_ms) if gpu_ms > 0.0 else np.nan,
                     "gbps_median": gbps,
                     "gbps_ratio_vs_std430": (gbps / baseline_gbps) if baseline_gbps > 0.0 else np.nan,
-                    "logical_gbps_median": logical_gbps,
-                    "logical_gbps_ratio_vs_std430": (
-                        logical_gbps / baseline_logical_gbps
-                        if baseline_logical_gbps > 0.0
-                        else np.nan
-                    ),
                 }
             )
 
@@ -414,11 +392,13 @@ def _plot_layout_footprint(layout_overview: pd.DataFrame, output_path: Path) -> 
     axes[0].grid(True, alpha=0.3, axis="y")
     axes[0].legend()
 
-    axes[1].bar(x, frame["alignment_waste_ratio"] * 100.0)
+    bars = axes[1].bar(x, frame["record_payload_fraction"] * 100.0)
+    axes[1].bar_label(bars, fmt="%.2f%%")
+    axes[1].set_ylim(0, 110)
     axes[1].set_xticks(x)
     axes[1].set_xticklabels(variants)
-    axes[1].set_ylabel("alignment waste (%)")
-    axes[1].set_title("Alignment waste ratio")
+    axes[1].set_ylabel("Logical payload / record stride (%)")
+    axes[1].set_title("Share of record occupied by payload")
     axes[1].grid(True, alpha=0.3, axis="y")
 
     fig.suptitle("Experiment 08 Layout Footprint Comparison")
@@ -483,8 +463,7 @@ def main() -> None:
             "end_to_end_ms_median",
             "throughput_median",
             "gbps_median",
-            "logical_gbps_median",
-            "useful_bandwidth_ratio_median",
+            "record_payload_fraction",
             "correctness_pass_rate",
             "sample_count",
         ]
@@ -513,23 +492,9 @@ def main() -> None:
     generated_charts.append(_plot_metric(
         latest_summary_simple,
         metric_column="gbps_median",
-        y_label="GB/s (median, storage bytes)",
-        title="Experiment 08 std430/std140/packed: Effective Bandwidth",
-        output_path=CHARTS_DIR / "std430_std140_packed_gbps_vs_size.png",
-    ))
-    generated_charts.append(_plot_metric(
-        latest_summary_simple,
-        metric_column="logical_gbps_median",
         y_label="GB/s (median, logical payload)",
         title="Experiment 08 std430/std140/packed: Useful Payload Throughput",
-        output_path=CHARTS_DIR / "std430_std140_packed_logical_gbps_vs_size.png",
-    ))
-    generated_charts.append(_plot_metric(
-        latest_summary_simple,
-        metric_column="useful_bandwidth_ratio_median",
-        y_label="logical_gbps / storage_gbps",
-        title="Experiment 08 std430/std140/packed: Bandwidth Efficiency",
-        output_path=CHARTS_DIR / "std430_std140_packed_bandwidth_efficiency_vs_size.png",
+        output_path=CHARTS_DIR / "std430_std140_packed_gbps_vs_size.png",
     ))
     generated_charts.append(_plot_layout_footprint(
         layout_overview=layout_overview,

@@ -70,11 +70,27 @@ def _distribution_from_variant(variant: str) -> str:
 
 
 def _build_summary(frame: pd.DataFrame) -> pd.DataFrame:
+    frame = frame.copy()
+    for field in ("observed_total_overlaps", "expected_total_overlaps", "candidate_tile_tests"):
+        frame[field] = pd.to_numeric(frame["notes"].str.extract(rf"(?:^|;){field}=([0-9]+)(?:;|$)", expand=False))
+    if (frame["observed_total_overlaps"] != frame["expected_total_overlaps"]).any():
+        raise ValueError("Missing or incorrect measured overlap total.")
+    for size, group in frame.groupby("problem_size"):
+        if group["observed_total_overlaps"].nunique() != 1:
+            raise ValueError(f"Unmatched light/tile overlaps at {size} lights.")
+        for mode in ("light_atomic", "tile_serial", "tile_parallel_shared"):
+            pair = group[group["variant"].str.startswith(mode + "_")]
+            expected = {mode + "_uniform_lights", mode + "_center_clustered"}
+            if (set(pair["variant"]) != expected or pair["candidate_tile_tests"].isna().any()
+                    or pair["candidate_tile_tests"].nunique() != 1):
+                raise ValueError(f"Unmatched candidate work for {mode} at {size} lights.")
     summary = (
         frame.groupby(["variant", "problem_size"], as_index=False)
         .agg(
             sample_count=("gpu_ms", "count"),
             correctness_pass_rate=("correctness_pass", "mean"),
+            observed_total_overlaps=("observed_total_overlaps", "first"),
+            candidate_tile_tests=("candidate_tile_tests", "first"),
             gpu_ms_median=("gpu_ms", "median"),
             gpu_ms_p95=("gpu_ms", _quantile_95),
             throughput_median=("throughput", "median"),

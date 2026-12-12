@@ -424,7 +424,8 @@ double run_variant_dispatch(VulkanContext& context, const PipelineResources& pip
 void reset_outputs(uint32_t* visibility_values, uint32_t* bucket_values, uint32_t* output_values,
                    uint32_t element_count) {
     std::fill_n(visibility_values, element_count, kVisibilitySentinel);
-    std::fill_n(bucket_values, element_count, kBucketSentinel);
+    // Neither a valid bucket nor the invisible-element sentinel.
+    std::fill_n(bucket_values, element_count, kBucketCount);
     std::fill_n(output_values, element_count, kOutputSentinel);
 }
 
@@ -442,6 +443,7 @@ void record_case_notes(std::string& notes, const VariantDescriptor& descriptor, 
     append_note(notes, "dispatches_per_iteration=" + std::to_string(descriptor.dispatch_count));
     append_note(notes, "visibility_threshold_milli=" + std::to_string(kVisibilityThresholdMilli));
     append_note(notes, "bucket_count=" + std::to_string(kBucketCount));
+    append_note(notes, "bucket_reset_value=" + std::to_string(kBucketCount));
     append_note(notes, "local_size_x=" + std::to_string(kWorkgroupSize));
     append_note(notes, "logical_payload_bytes=" + std::to_string(logical_payload_bytes));
     append_note(notes, "visible_count=" + std::to_string(visible_count));

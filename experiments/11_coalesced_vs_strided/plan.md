@@ -1,7 +1,7 @@
 # Experiment 11: Coalesced vs Strided Access
 
 ## 1. Focus
-- Measure the direct cost of breaking contiguous lane access into wider strides.
+- Measure the cost of increasing source stride while keeping destination writes contiguous.
 
 ## 2. Question
 - How quickly does throughput fall as address stride increases and coalescing quality drops?
@@ -12,16 +12,18 @@
 - `stride_4`
 - `stride_8`
 - `stride_16`
+- `stride_32`
+- `stride_64`
 
 ## 4. Method
-- Keep arithmetic, output count, and useful bytes fixed while changing only the source index stride.
-- Run the sweep at sizes that are large enough to stay in the bandwidth-bound region.
+- Give each buffer half the scratch budget and choose one logical count that fits the largest source stride. For N outputs at stride S, the source spans 4 × N × S bytes and the destination spans 4 × N bytes.
+- Place the same input value for logical index i at source index i × S. Validate all contiguous outputs and check that all source values and padding remain intact.
+- Require every stride at each timed iteration. Reject incomplete runs and older exports that also stride the destination.
 
 ## 5. Outputs
 - Median GPU time by stride.
-- Throughput and effective GB/s by stride.
+- Throughput and useful-payload GB/s by stride, counting one 4-byte read and one 4-byte write per output.
 - Slowdown curve relative to `stride_1`.
 
 ## 6. Interpretation
-- Coalescing is a first-order performance rule on bandwidth-bound kernels.
-- The resulting curve is a concrete demonstration of why strided access wastes transactions and cache lines.
+- Increasing stride changes source locality and the address span together. These measurements alone cannot identify cache behavior or physical traffic.

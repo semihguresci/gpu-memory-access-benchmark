@@ -18,6 +18,7 @@ from analysis_integrity import (
 )
 
 EXPERIMENT_ID = "11_coalesced_vs_strided"
+REQUIRED_STRIDES = (1, 2, 4, 8, 16, 32, 64)
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT = SCRIPT_DIR.parent
@@ -84,56 +85,33 @@ def _load_frame(input_path: Path) -> tuple[pd.DataFrame, dict]:
         frame["correctness_pass"] = False
 
     note_maps = frame["notes"].apply(_parse_notes_field)
-    for column_name, note_key in [
-        ("stride", "stride"),
-        ("logical_elements", "logical_elements"),
-        ("physical_elements", "physical_elements"),
-        ("physical_span_bytes", "physical_span_bytes"),
-        ("allocated_span_bytes", "allocated_span_bytes"),
-        ("bytes_per_logical_element", "bytes_per_logical_element"),
-    ]:
-        frame[column_name] = pd.to_numeric(note_maps.apply(lambda mapping: mapping.get(note_key)), errors="coerce")
+    for field in ("stride", "destination_stride", "logical_elements", "source_span_bytes",
+                  "destination_span_bytes", "scratch_size_bytes", "bytes_per_logical_element"):
+        values = pd.to_numeric(note_maps.apply(lambda mapping: mapping.get(field)), errors="coerce")
+        if not ((values > 0) & (values % 1 == 0)).all():
+            raise ValueError(f"{input_path}: invalid or missing {field}. Recollect the source-only stride sweep.")
+        frame[field] = values.astype(int)
 
-    frame["stride"] = frame["stride"].fillna(frame["variant"].str.extract(r"stride_(\d+)")[0])
-    frame["stride"] = pd.to_numeric(frame["stride"], errors="coerce")
-    if frame["stride"].isna().any():
-        raise ValueError("Could not determine stride for one or more rows.")
-    frame["stride"] = frame["stride"].astype(int)
-
-    frame["logical_elements"] = frame["logical_elements"].fillna(frame["problem_size"])
-    frame["logical_elements"] = pd.to_numeric(frame["logical_elements"], errors="coerce")
-    if frame["logical_elements"].isna().any():
-        raise ValueError("Could not determine logical_elements for one or more rows.")
-    frame["logical_elements"] = frame["logical_elements"].astype(int)
-
-    frame["physical_elements"] = frame["physical_elements"].fillna(frame["logical_elements"] * frame["stride"])
-    frame["physical_elements"] = pd.to_numeric(frame["physical_elements"], errors="coerce")
-    if frame["physical_elements"].isna().any():
-        raise ValueError("Could not determine physical_elements for one or more rows.")
-    frame["physical_elements"] = frame["physical_elements"].astype(int)
-
-    frame["physical_span_bytes"] = frame["physical_span_bytes"].fillna(frame["physical_elements"] * 4)
-    frame["physical_span_bytes"] = pd.to_numeric(frame["physical_span_bytes"], errors="coerce")
-    if frame["physical_span_bytes"].isna().any():
-        raise ValueError("Could not determine physical_span_bytes for one or more rows.")
-    frame["physical_span_bytes"] = frame["physical_span_bytes"].astype(int)
-
-    frame["allocated_span_bytes"] = frame["allocated_span_bytes"].fillna(frame["physical_span_bytes"])
-    frame["allocated_span_bytes"] = pd.to_numeric(frame["allocated_span_bytes"], errors="coerce")
-    if frame["allocated_span_bytes"].isna().any():
-        raise ValueError("Could not determine allocated_span_bytes for one or more rows.")
-    frame["allocated_span_bytes"] = frame["allocated_span_bytes"].astype(int)
-
-    frame["bytes_per_logical_element"] = frame["bytes_per_logical_element"].fillna(8)
-    frame["bytes_per_logical_element"] = pd.to_numeric(frame["bytes_per_logical_element"], errors="coerce")
-    if frame["bytes_per_logical_element"].isna().any():
-        raise ValueError("Could not determine bytes_per_logical_element for one or more rows.")
-    frame["bytes_per_logical_element"] = frame["bytes_per_logical_element"].astype(int)
+    metadata = payload.get("metadata", {})
+    iterations = int(metadata.get("timed_iterations", 0))
+    if iterations <= 0 or len(frame) != iterations * len(REQUIRED_STRIDES):
+        raise ValueError(f"{input_path}: incomplete stride sweep.")
+    expected = {(stride, iteration) for stride in REQUIRED_STRIDES for iteration in range(iterations)}
+    if set(zip(frame["stride"], frame["iteration"])) != expected:
+        raise ValueError(f"{input_path}: missing or duplicate stride/iteration pairs.")
+    if (frame["problem_size"].nunique() != 1 or frame["scratch_size_bytes"].nunique() != 1
+            or not (frame["variant"] == "stride_" + frame["stride"].astype(str)).all()
+            or not (frame["logical_elements"] == frame["problem_size"]).all()
+            or not (frame["dispatch_count"] == 1).all()
+            or not (frame["bytes_per_logical_element"] == 8).all()
+            or not (frame["destination_stride"] == 1).all()
+            or not (frame["destination_span_bytes"] == frame["logical_elements"] * 4).all()
+            or not (frame["source_span_bytes"] == frame["destination_span_bytes"] * frame["stride"]).all()
+            or not (frame["source_span_bytes"] <= frame["scratch_size_bytes"] // 2).all()):
+        raise ValueError(f"{input_path}: inconsistent source-only stride sweep.")
 
     frame["access_pattern"] = note_maps.apply(lambda mapping: mapping.get("access_pattern", "unknown"))
     frame["coalesced_baseline"] = frame["stride"] == 1
-
-    metadata = payload.get("metadata", {})
     return frame, metadata
 
 
@@ -177,9 +155,10 @@ def _build_summary(frame: pd.DataFrame) -> pd.DataFrame:
             end_to_end_ms_median=("end_to_end_ms", "median"),
             throughput_median=("throughput", "median"),
             logical_elements=("logical_elements", "median"),
-            physical_elements=("physical_elements", "median"),
-            physical_span_bytes=("physical_span_bytes", "median"),
-            allocated_span_bytes=("allocated_span_bytes", "median"),
+            destination_stride=("destination_stride", "first"),
+            source_span_bytes=("source_span_bytes", "first"),
+            destination_span_bytes=("destination_span_bytes", "first"),
+            scratch_size_bytes=("scratch_size_bytes", "first"),
             bytes_per_logical_element=("bytes_per_logical_element", "median"),
             access_pattern=("access_pattern", "first"),
             coalesced_baseline=("coalesced_baseline", "first"),
@@ -191,9 +170,9 @@ def _build_summary(frame: pd.DataFrame) -> pd.DataFrame:
     summary["gpu_ms_cv"] = summary["gpu_ms_std"] / summary["gpu_ms_mean"]
     summary["gbps_cv"] = summary["gbps_std"] / summary["gbps_mean"]
     summary["useful_bytes"] = summary["logical_elements"] * summary["bytes_per_logical_element"]
-    summary["total_allocated_bytes"] = summary["allocated_span_bytes"] * 2
-    summary["allocation_multiplier"] = summary["total_allocated_bytes"] / summary["useful_bytes"]
-    summary["memory_waste_pct"] = (summary["allocation_multiplier"] - 1.0) * 100.0
+    summary["total_span_bytes"] = summary["source_span_bytes"] + summary["destination_span_bytes"]
+    summary["span_multiplier"] = summary["total_span_bytes"] / summary["useful_bytes"]
+    summary["unused_span_pct"] = 100.0 * (1.0 - summary["useful_bytes"] / summary["total_span_bytes"])
     summary["p95_to_median_gpu_ms"] = summary["gpu_ms_p95"] / summary["gpu_ms_median"]
     summary["p95_to_median_gbps"] = summary["gbps_p95"] / summary["gbps_median"]
 
@@ -251,13 +230,14 @@ def _build_footprint(summary: pd.DataFrame) -> pd.DataFrame:
             "variant",
             "stride",
             "logical_elements",
-            "physical_elements",
-            "physical_span_bytes",
-            "allocated_span_bytes",
+            "destination_stride",
+            "source_span_bytes",
+            "destination_span_bytes",
+            "scratch_size_bytes",
             "useful_bytes",
-            "total_allocated_bytes",
-            "allocation_multiplier",
-            "memory_waste_pct",
+            "total_span_bytes",
+            "span_multiplier",
+            "unused_span_pct",
             "bytes_per_logical_element",
             "access_pattern",
             "coalesced_baseline",

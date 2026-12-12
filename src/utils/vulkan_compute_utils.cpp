@@ -183,38 +183,21 @@ float query_timestamp_period(VkPhysicalDevice physical_device) {
 }
 
 std::string resolve_shader_path(const std::string& user_path, const std::string& shader_name) {
-    if (!user_path.empty() && std::filesystem::exists(user_path)) {
-        return user_path;
+    if (!user_path.empty()) {
+        return std::filesystem::is_regular_file(user_path) ? user_path : std::string{};
     }
-
-    std::vector<std::filesystem::path> candidates;
-    candidates.reserve(12);
-
+    // A configured runner must never load a stale module from a sibling build.
 #if defined(PROJECT_SHADER_BINARY_DIR)
-    candidates.emplace_back(std::filesystem::path(PROJECT_SHADER_BINARY_DIR) / shader_name);
+    const std::filesystem::path directory(PROJECT_SHADER_BINARY_DIR);
+#else
+    const std::filesystem::path directory("shaders");
 #endif
-
-#if defined(PROJECT_SHADER_SOURCE_DIR)
-    candidates.emplace_back(std::filesystem::path(PROJECT_SHADER_SOURCE_DIR) / shader_name);
-#endif
-
-    candidates.emplace_back(std::filesystem::path("build") / "shaders" / shader_name);
-    candidates.emplace_back(std::filesystem::path("build") / "windows-x64" / "shaders" / shader_name);
-    candidates.emplace_back(std::filesystem::path("build") / "debug" / "shaders" / shader_name);
-    candidates.emplace_back(std::filesystem::path("build") / "release" / "shaders" / shader_name);
-    candidates.emplace_back(std::filesystem::path("out") / "build" / "x64-Debug" / "shaders" / shader_name);
-    candidates.emplace_back(std::filesystem::path("out") / "build" / "x64-Release" / "shaders" / shader_name);
-    candidates.emplace_back(std::filesystem::path("build_cli11") / "shaders" / shader_name);
-    candidates.emplace_back(std::filesystem::path("shaders") / shader_name);
-    candidates.emplace_back(std::filesystem::path("..") / "shaders" / shader_name);
-
-    for (const auto& candidate : candidates) {
-        if (std::filesystem::exists(candidate)) {
-            return candidate.generic_string();
-        }
+    const auto candidate = directory / shader_name;
+    if (!std::filesystem::is_regular_file(candidate)) {
+        std::cerr << "Missing shader " << candidate << ". Rebuild the shader bundle for this binary.\n";
+        return {};
     }
-
-    return {};
+    return candidate.generic_string();
 }
 
 uint32_t compute_group_count_1d(uint32_t element_count, uint32_t local_size_x) {

@@ -148,6 +148,13 @@ uint32_t VulkanContext::selected_device_driver_version() const {
 }
 
 double VulkanContext::measure_gpu_time_ms(const std::function<void(VkCommandBuffer)>& record_commands) {
+#ifdef GPU_MEMORY_LAYOUT_TEST_HOOKS
+    if (intercept_measurement) {
+        if (const auto substitute = intercept_measurement()) {
+            return *substitute;
+        }
+    }
+#endif
     if (!gpu_timestamps_supported_ || !gpu_timestamp_timer_.is_ready()) {
         return std::numeric_limits<double>::quiet_NaN();
     }

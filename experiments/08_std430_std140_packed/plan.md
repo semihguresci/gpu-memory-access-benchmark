@@ -13,13 +13,12 @@
 
 ## 4. Method
 - Keep the same logical fields and arithmetic while changing only the storage layout.
-- Measure both runtime and physical bytes per record so padding cost stays visible in the analysis.
+- Record GPU time and storage stride. Divide the 64 logical bytes by the stride to calculate `record_payload_fraction`.
 
 ## 5. Outputs
 - Median GPU time by layout.
-- Physical storage bytes per record.
-- Useful-payload GB/s and relative slowdown vs `packed`.
+- Record stride and payload fraction, equal to 100% for packed, 80% for std430 and 57.14% for std140.
+- Useful-payload GB/s from 64 bytes read and 64 bytes written per particle, with speedup relative to `std430`.
 
 ## 6. Interpretation
-- Padded layouts can simplify interoperability, but they should not be mistaken for free memory traffic.
-- The important comparison is useful work delivered per unit time, not just raw storage stride.
+- The payload fraction describes buffer space. Timing and stride alone cannot determine how many padding bytes the GPU transfers.

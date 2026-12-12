@@ -2,6 +2,7 @@
 
 #include "utils/buffer_utils.hpp"
 #include "utils/experiment_metrics.hpp"
+#include "utils/input_digest.hpp"
 #include "utils/vulkan_compute_utils.hpp"
 #include "vulkan_context.hpp"
 
@@ -14,6 +15,7 @@
 #include <iostream>
 #include <limits>
 #include <random>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -102,6 +104,8 @@ struct PreparedCaseData {
     std::vector<EntityRecord> dispatch_records;
     std::vector<uint32_t> expected_visible_ids;
     std::vector<uint32_t> expected_cluster_counts;
+    uint64_t input_digest = 0U;
+    uint64_t visible_ids_digest = 0U;
 };
 
 void append_note(std::string& notes, const std::string& note) {
@@ -223,7 +227,7 @@ uint32_t compute_cluster_index(float position_z) {
     return std::min(scaled, kClusterCount - 1U);
 }
 
-PreparedCaseData prepare_case_data(CullingMode mode, DistributionKind kind, uint32_t entity_count, uint32_t seed) {
+PreparedCaseData prepare_case_data(DistributionKind kind, uint32_t entity_count, uint32_t seed) {
     PreparedCaseData prepared{};
     prepared.dispatch_records = build_records(kind, entity_count, seed);
     prepared.expected_cluster_counts.assign(kClusterCount, 0U);
@@ -235,12 +239,13 @@ PreparedCaseData prepare_case_data(CullingMode mode, DistributionKind kind, uint
 
         const uint32_t entity_id = static_cast<uint32_t>(record.entity_id);
         prepared.expected_visible_ids.push_back(entity_id);
-        if (mode == CullingMode::ClusteredCulling) {
-            ++prepared.expected_cluster_counts[compute_cluster_index(record.position_z)];
-        }
+        ++prepared.expected_cluster_counts[compute_cluster_index(record.position_z)];
     }
 
     std::sort(prepared.expected_visible_ids.begin(), prepared.expected_visible_ids.end());
+    prepared.input_digest = ExperimentMetrics::input_digest(std::as_bytes(std::span{prepared.dispatch_records}));
+    prepared.visible_ids_digest =
+        ExperimentMetrics::input_digest(std::as_bytes(std::span{prepared.expected_visible_ids}));
     return prepared;
 }
 
@@ -545,6 +550,8 @@ void record_case_notes(std::string& notes, CullingMode mode, DistributionKind di
     append_note(notes, "entity_count=" + std::to_string(entity_count));
     append_note(notes, "cluster_count=" + std::to_string(kClusterCount));
     append_note(notes, "expected_visible_count=" + std::to_string(prepared.expected_visible_ids.size()));
+    append_note(notes, "input_digest=" + std::to_string(prepared.input_digest));
+    append_note(notes, "visible_ids_digest=" + std::to_string(prepared.visible_ids_digest));
     append_note(notes, "local_size_x=" + std::to_string(kWorkgroupSize));
     append_note(notes, "counter_aggregation=workgroup_local");
     append_note(notes, "logical_payload_bytes=" + std::to_string(logical_payload_bytes));
@@ -563,7 +570,8 @@ void record_case_notes(std::string& notes, CullingMode mode, DistributionKind di
 
 bool run_case(VulkanContext& context, const BenchmarkRunner& runner, const PipelineResources& pipeline_resources,
               const BufferResources& buffers, CullingMode mode, DistributionKind distribution, uint32_t entity_count,
-              uint32_t pattern_seed, FrustumVsClusteredCullingExperimentOutput& output, bool verbose_progress) {
+              const PreparedCaseData& prepared, FrustumVsClusteredCullingExperimentOutput& output,
+              bool verbose_progress) {
     auto* input_values = static_cast<EntityRecord*>(buffers.input_mapped_ptr);
     auto* counters = static_cast<uint32_t*>(buffers.counters_mapped_ptr);
     auto* visible_ids = static_cast<uint32_t*>(buffers.visible_ids_mapped_ptr);
@@ -573,7 +581,6 @@ bool run_case(VulkanContext& context, const BenchmarkRunner& runner, const Pipel
         return false;
     }
 
-    const PreparedCaseData prepared = prepare_case_data(mode, distribution, entity_count, pattern_seed);
     std::copy(prepared.dispatch_records.begin(), prepared.dispatch_records.end(), input_values);
 
     // culling_mode controls whether binding 1 is treated as a single visible
@@ -711,12 +718,13 @@ run_frustum_vs_clustered_culling_experiment(VulkanContext& context, const Benchm
     }
 
     const std::vector<uint32_t> problem_sizes = build_problem_sizes(entity_count);
-    for (const auto& culling : kCullingDescriptors) {
-        for (const auto& distribution : kDistributionDescriptors) {
-            for (uint32_t case_size : problem_sizes) {
-                const uint32_t seed = config.pattern_seed ^ (static_cast<uint32_t>(culling.mode) * 0xA511E9B3U) ^
-                                      (static_cast<uint32_t>(distribution.kind) * 0x9E3779B9U) ^ case_size;
-                if (!run_case(context, runner, pipeline, buffers, culling.mode, distribution.kind, case_size, seed,
+    for (const auto& distribution : kDistributionDescriptors) {
+        for (uint32_t case_size : problem_sizes) {
+            const uint32_t seed =
+                config.pattern_seed ^ (static_cast<uint32_t>(distribution.kind) * 0x9E3779B9U) ^ case_size;
+            const PreparedCaseData prepared = prepare_case_data(distribution.kind, case_size, seed);
+            for (const auto& culling : kCullingDescriptors) {
+                if (!run_case(context, runner, pipeline, buffers, culling.mode, distribution.kind, case_size, prepared,
                               output, config.verbose_progress)) {
                     output.all_points_correct = false;
                 }

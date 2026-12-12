@@ -1,9 +1,9 @@
 # Advanced Investigation 11: GPU-Driven Pipeline Building Blocks
 
 ## 1. Lecture Focus
-- Concept: Compose culling, compaction, bucketing, and argument-like generation.
+- Compose visibility classification, bucket assignment and token emission.
 - Why this matters: Demonstrates practical GPU-driven thinking similar to modern rendering architectures.
-- Central question: What bottlenecks appear when primitive stages are composed into a submission-ready pipeline?
+- What changes when one dispatch replaces three synchronized passes that materialize the same outputs?
 
 ## 2. Learning Objectives
 By the end of this investigation, you should be able to:
@@ -19,19 +19,19 @@ By the end of this investigation, you should be able to:
 - Record assumptions and known unknowns before running the benchmarks.
 
 ## 4. Hypothesis
-Scan/compaction stages and list construction dominate unless ordering and buffering are tuned.
+Fusion may reduce dispatch overhead and intermediate reads. Both paths materialize the visibility, bucket and token streams.
 
 ## 5. Experimental Design
 ### Independent variables
-Stage variants, visibility ratios, bucket strategy, ordering coherence.
+Element count and staged versus fused execution at a fixed visibility threshold and bucket count.
 
 ### Controlled variables
 - Fixed benchmark harness and timing method (GPU timestamp queries).
 - Fixed data generation seeds per scenario where reproducibility is needed.
-- Fixed correctness oracle per variant.
+- Before each execution, fill the bucket stream with 64, outside the valid range 0–63 and distinct from the invisible value 0xffffffff. Check every visibility, bucket and token against the CPU reference after timing.
 
 ### Metrics
-Per-stage runtime, end-to-end throughput, bottleneck share.
+Report GPU time for one complete pipeline, records/s and two byte rates. For N records with V visible, useful payload counts 8N bytes of input and final tokens. Estimated storage-buffer requests count 32N + 4V bytes staged and 16N fused, including intermediate accesses. Stage C reads the bucket only for visible records. Physical memory traffic is unmeasured.
 
 ## 6. Implementation Plan
 1. Implement minimally correct baseline variant first.
@@ -48,7 +48,7 @@ Per-stage runtime, end-to-end throughput, bottleneck share.
 - What would change in a production rendering/compute pipeline?
 
 ## 8. Deliverables
-Pipeline stage table, bottleneck map, architecture notes.
+Staged and fused timing ratios, separate useful-payload and estimated-request rates, and limitations.
 
 Minimum artifact set:
 - one core chart

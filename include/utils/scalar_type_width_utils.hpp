@@ -17,6 +17,8 @@ uint32_t storage_units_for_variant(WidthVariant variant, uint32_t elements);
 
 VkDeviceSize buffer_size_for_variant(WidthVariant variant, uint32_t elements);
 
+uint32_t max_elements_for_budget(VkDeviceSize total_budget_bytes);
+
 double storage_bytes_per_element(WidthVariant variant);
 
 float clamp_unit(float value);

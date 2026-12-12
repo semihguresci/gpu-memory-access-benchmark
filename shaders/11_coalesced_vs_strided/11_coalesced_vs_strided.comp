@@ -1,6 +1,6 @@
 // Experiment 11: Coalesced Vs Strided
 // Shader role: main path.
-// What this experiment tests: coalesced versus strided access.
+// What this experiment tests: source stride with contiguous output.
 // Reading tip: This folder has one shader; host-side push constants, input patterns, or memory placement usually select the case.
 
 #version 450
@@ -28,5 +28,5 @@ void main() {
 
     uint physical_index = logical_index * pc.stride;
     uint value = src_buffer.values[physical_index];
-    dst_buffer.values[physical_index] = value + 1u;
+    dst_buffer.values[logical_index] = value + 1u;
 }

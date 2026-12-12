@@ -156,7 +156,7 @@ bool validate_aos_particles(const ParticleAosStd430* particles, uint32_t count) 
         const ParticleAosStd430 expected = make_expected_particle(index);
         const ParticleAosStd430 actual = particles[index];
         if (!nearly_equal(actual.px, expected.px) || !nearly_equal(actual.py, expected.py) ||
-            !nearly_equal(actual.pz, expected.pz) || !nearly_equal(actual.mass, expected.mass) ||
+            !nearly_equal(actual.pz, expected.pz) || !FloatValidation::within_one_ulp(actual.mass, expected.mass) ||
             !nearly_equal(actual.vx, expected.vx) || !nearly_equal(actual.vy, expected.vy) ||
             !nearly_equal(actual.vz, expected.vz) || !nearly_equal(actual.dt, expected.dt)) {
             return false;
@@ -192,7 +192,8 @@ bool validate_soa_arrays(const std::array<float*, kFloatArraysForSoa>& arrays, u
     for (uint32_t index = 0U; index < count; ++index) {
         const ParticleAosStd430 expected = make_expected_particle(index);
         if (!nearly_equal(arrays[0U][index], expected.px) || !nearly_equal(arrays[1U][index], expected.py) ||
-            !nearly_equal(arrays[2U][index], expected.pz) || !nearly_equal(arrays[3U][index], expected.mass) ||
+            !nearly_equal(arrays[2U][index], expected.pz) ||
+            !FloatValidation::within_one_ulp(arrays[3U][index], expected.mass) ||
             !nearly_equal(arrays[4U][index], expected.vx) || !nearly_equal(arrays[5U][index], expected.vy) ||
             !nearly_equal(arrays[6U][index], expected.vz) || !nearly_equal(arrays[7U][index], expected.dt)) {
             return false;

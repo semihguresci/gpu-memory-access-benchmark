@@ -47,11 +47,14 @@ TEST(VulkanComputeUtilsTests, RejectsStorageBufferDescriptorCountsAboveEitherDev
     EXPECT_TRUE(error.empty());
 
     limits.maxPerStageDescriptorStorageBuffers = 4U;
+    EXPECT_FALSE(VulkanComputeUtils::validate_storage_buffer_descriptor_requirements(limits, 6U, error));
     EXPECT_FALSE(VulkanComputeUtils::validate_storage_buffer_descriptor_requirements(limits, 8U, error));
     EXPECT_NE(error.find("maxPerStageDescriptorStorageBuffers=4"), std::string::npos);
     EXPECT_FALSE(VulkanComputeUtils::validate_storage_buffer_descriptor_requirements(limits, 16U, error));
 
     limits.maxPerStageDescriptorStorageBuffers = 16U;
+    limits.maxDescriptorSetStorageBuffers = 4U;
+    EXPECT_FALSE(VulkanComputeUtils::validate_storage_buffer_descriptor_requirements(limits, 6U, error));
     limits.maxDescriptorSetStorageBuffers = 8U;
     EXPECT_FALSE(VulkanComputeUtils::validate_storage_buffer_descriptor_requirements(limits, 16U, error));
     EXPECT_NE(error.find("maxDescriptorSetStorageBuffers=8"), std::string::npos);
@@ -83,11 +86,23 @@ TEST(VulkanComputeUtilsTests, ResolveShaderPathFindsRelativeShaderCandidate) {
     output.close();
 
     const TestSupport::ScopedCurrentPath cwd_guard(temp_dir.path());
+    EXPECT_TRUE(VulkanComputeUtils::resolve_shader_path("missing.spv", shader_name).empty());
     const std::string resolved = VulkanComputeUtils::resolve_shader_path("", shader_name);
 
     ASSERT_FALSE(resolved.empty());
     EXPECT_TRUE(std::filesystem::exists(resolved));
     EXPECT_TRUE(std::filesystem::equivalent(std::filesystem::path(resolved), shader_path));
+}
+
+TEST(VulkanComputeUtilsTests, RejectsShadersFromOtherBuildDirectories) {
+    TestSupport::ScopedTempDirectory temp_dir;
+    const TestSupport::ScopedCurrentPath current_path(temp_dir.path());
+    const std::string shader_name = "stale.comp.spv";
+    std::filesystem::create_directories("build/shaders");
+    std::ofstream stale(std::filesystem::path("build/shaders") / shader_name);
+    stale.close();
+    ASSERT_TRUE(stale.good());
+    EXPECT_TRUE(VulkanComputeUtils::resolve_shader_path("", shader_name).empty());
 }
 
 TEST(VulkanComputeUtilsTests, ReadBinaryFileReadsByteContent) {
