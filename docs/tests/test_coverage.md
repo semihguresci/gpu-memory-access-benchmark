@@ -3,10 +3,11 @@
 ## Coverage Summary
 This document maps current automated tests to production code and highlights known gaps.
 
-Current automated suite:
-- CTest discovers 57 GoogleTest cases: 50 unit cases and seven integration cases when GPU integration is enabled.
-- The representative GPU matrix is one integration case containing 26 experiment invocations; it is not 26 separate CTest cases.
-- Python reporting, analysis, workflow, and provenance suites contain 74 tests, run separately from CTest.
+The Windows test preset builds the following suites.
+
+- CTest discovers 72 GoogleTest cases, including 55 unit tests and 17 integration tests with GPU and shader compilation enabled.
+- One integration case runs all 48 experiments with native scratch defaults. A second exercises 26 explicit configurations.
+- Python reporting, analysis, workflow and provenance suites contain 90 tests, run separately from CTest.
 - targets:
   - `gpu_memory_layout_unit_tests` (default)
   - `gpu_memory_layout_integration_tests` (optional)
@@ -87,7 +88,7 @@ python -m unittest discover -s scripts/tests -v
 python scripts/refresh_experiment_reports.py --experiment all --check
 ```
 
-The final command validates and renders reports without writing them. After fresh collection and artifact generation, omit `--check` to replace each selected `results.md`. These checks verify reporting integrity; they do not replace GPU correctness runs or statistical performance analysis. Current raw exports identify the corrected semantics with `measurement_revision=2026-11-08-remaining-review-fixes`, with experiments 38/40 refreshed under `2026-11-08-contention-merge` after integrating the contention optimizations. The revision is not a source/binary hash.
+The final command validates and renders reports without writing them. After fresh collection and artifact generation, omit `--check` to replace each selected `results.md`. These checks verify reporting integrity; they do not replace GPU correctness runs or statistical performance analysis. The December refresh uses `2026-12-12-benchmark-integrity` for the affected experiments. Earlier revisions remain distinct. The collector separately records source, executable and shader bundle hashes. It checks staged and untracked changes, rejects incomplete bundles and preserves the previous export if provenance validation fails.
 
 The `scripts/tests` suites cover measurement-revision selection, exact-current source preference, fail-closed row validation, separate fp32 precision errors, requested-table binding before plotting, and source/tool/table/chart tampering. Explicit output lists prevent omitted optional tables and renamed charts from being relabeled as current artifacts. Historical archive analysis remains available within its own revision and is identified separately from the current raw report.
 
@@ -100,7 +101,7 @@ Covered behaviors:
 - `compute_group_count_1d` rounding and zero-guard behavior
 - large-count ceiling arithmetic without uint32 intermediate overflow
 - device-limit validation for per-axis workgroup size, total invocations, shared-memory footprint, zero-sized workgroups, and both storage-buffer descriptor count limits
-- `resolve_shader_path` explicit-path and fallback resolution behavior
+- `resolve_shader_path` explicit overrides and rejection of missing files and unrelated build directories
 - `read_binary_file` successful read and empty-file failure behavior
 
 Covered by:
@@ -113,8 +114,8 @@ CPU unit coverage includes:
 - `GpuTimestampTimerTests.*`: timestamp counter masking/wraparound, full-width 64-bit counters, zero elapsed ticks, and invalid counter widths. These test arithmetic independently of a physical GPU's timestamp width.
 - `ExperimentMetricsTests.*`: invalid timing/input handling and payload/dispatch accounting for throughput and GB/s.
 - `ScratchBufferBudgetTests.*`: per-buffer division, scaled budgets without intermediate overflow, and invalid/zero inputs.
-- `ScalarTypeWidthUtilsTests.*`: packed storage sizing including uint32 limits, deterministic bounded seeds, clamping/update rules, half/narrow conversion, packed-lane preservation, and representation-specific validation tolerances.
-- `FloatValidationTests.*`: finite absolute/relative tolerance behavior and rejection of infinities, NaNs, and invalid tolerances, shared by the layout experiments.
+- `ScalarTypeWidthUtilsTests.*`: packed storage sizing including uint32 limits, deterministic bounded seeds, clamping/update rules, binary16 zeros, subnormals, round-to-even boundaries, large scratch-budget bounds, packed-lane preservation, and representation-specific validation tolerances.
+- `FloatValidationTests.*`: one-ULP checks for small field updates, finite absolute/relative tolerance behavior and rejection of infinities, NaNs, and invalid tolerances, shared by the layout experiments.
 
 ### Runtime, experiments, and generated-registry integration
 
@@ -122,9 +123,16 @@ The integration target checks benchmark-binary availability, Vulkan context init
 
 The matrix covers experiment IDs **01, 03, 06, 11, 15, 16, 17, 18, 20, 22, 24, 27, 28, 32, 34, 37, 38, 39, 40, 41, 42, 44, 45, 46, 47, and 48**. It checks process success, nonempty rows/results, matching experiment IDs, metadata counts/configuration, and every exported row's correctness. Export-contract assertions verify source-request byte accounting in 22, six-buffer budgets in 28/47, survivor traffic in 32, disjoint frame outputs in 37, workgroup aggregation and atomic request accounting in 38/40, visibility-sensitive traffic in 44, and active versus resident payload in 46. Experiments 03/15 exercise the 48-byte valid boundary; separate tests reject smaller probe budgets and budgets unable to hold experiment 47's eviction buffer.
 
-The fresh-output integration regression runs a correct occupancy variant before a substituted no-op variant, verifies that the no-op measurements fail, and verifies that the remaining correct variant still passes.
+The native default-selection test checks every enabled ID, per-experiment scratch metadata and the request models for 23 and 25. The matrix also checks matched dependencies in 01, all seven source strides in 11, matched inputs and scene work in 38–40, the invalid bucket reset in 44 and requested-load counts in 46. Experiment 05 tests element counts 1, 16, 17 and 18.
 
-The separate all-48 experiment validation/collection workflow provides broader run evidence; it does not expand the automated 26-case regression matrix or establish performance stability. Smoke cases use small configurations and do not enable validation layers themselves.
+The GPU regression suite includes these negative controls.
+
+- In 06, 07, 09 and 44, CMake derives test-only shader copies with selected updates removed. They must fail correctness after successful dispatches while the production shaders pass.
+- In 28 the timed staged kernel is skipped after a good warmup. The stale result must fail, including at a single dispatch.
+- In 35 a no-op replaces one kernel on both memory placements.
+- In 46–48 the test context returns nonfinite timings at individual stages. The experiment must stop before any dependent submission and preserve only completed rows.
+
+Smoke tests use reduced iteration counts. Separate synchronization-validation runs and benchmark collections provide additional evidence.
 
 ## Partial Coverage and Remaining Gaps
 
@@ -134,7 +142,7 @@ Successful buffer allocation/mapping, timestamp-query measurement, synchronizati
 
 Remaining gaps include:
 
-- injected Vulkan allocation, mapping, submission, and query failures, and exhaustive leak/cleanup checks;
+- individual Vulkan allocation, mapping, queue and query failures below the timed submission interface, plus exhaustive cleanup checks.
 - direct failure-path coverage for storage-descriptor limits and unavailable memory types;
 - synchronization correctness under other legal subgroup mappings, queue capabilities, devices, and drivers;
 - validation-layer synchronization diagnostics as an automated assertion, rather than inference from correct readback;
@@ -142,13 +150,13 @@ Remaining gaps include:
 
 ### Experiment implementations
 
-Dispatch Basics, AoS/SoA, and the other listed experiments and adapters have end-to-end smoke coverage. Experiments outside the 26-case matrix do not yet have automated GPU regression invocations. Existing cases do not exhaust every tail size, variant/device-limit combination, algorithmic distribution, or multi-iteration dependency.
+Dispatch Basics, AoS/SoA, and the other listed experiments and adapters have end-to-end smoke coverage. All other experiments also run through the native default-selection test. Existing cases do not exhaust every tail size, variant/device-limit combination, algorithmic distribution, or multi-iteration dependency.
 
 Missing shader files and shader/pipeline creation failures still need dedicated adapter-level failure tests. Compiler register allocation, spills, cache transactions, and physical DRAM traffic require additional tooling beyond correctness tests.
 
 ### Entrypoint and orchestration
 
-Successful single-experiment orchestration in `src/main.cpp`, CLI experiment resolution, and generated-registry dispatch are exercised by the matrix. CLI rejection cases have unit tests. Full `--experiment all` orchestration, manifest-generation failure fixtures, and export/submission failure propagation through the executable need dedicated regression coverage.
+Successful single-experiment orchestration in `src/main.cpp`, CLI experiment resolution, and generated-registry dispatch are exercised by the matrix. CLI rejection cases have unit tests. Manifest-generation failure fixtures and export or submission failure propagation through the executable need further regression coverage.
 
 ## Coverage Quality Notes
 - current tests are strong for deterministic utility logic and serialization contracts
@@ -160,4 +168,4 @@ Successful single-experiment orchestration in `src/main.cpp`, CLI experiment res
 1. Add missing-shader and injected Vulkan/IO failure cases that check actionable errors and cleanup.
 2. Add a validation-layer synchronization regression mode and targeted tail/limit/subgroup-mapping cases.
 3. Add manifest-generation fixtures for malformed requirements/duplicate IDs and executable-level failure-propagation checks.
-4. Expand GPU regression coverage beyond the current 26 experiments while retaining bounded test runtime.
+4. Add experiment-specific export assertions to the full 48-experiment run while retaining bounded test runtime.

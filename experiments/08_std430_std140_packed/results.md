@@ -5,22 +5,24 @@
 - Current export: **75/75 correctness checks passed**, 3 variants, 5 problem sizes.
 - Report values below are recomputed directly from the linked current raw rows; no historical ranking or causal conclusion is retained.
 - Test status: this report generator validates exported data; build and test results are recorded only if present in the metadata below.
-- Raw export SHA-256: `dc8b6295a96ff3f78f5c0889e0e5144ec006706a7edf7059be8d97c6aa9e158d`.
+- Raw export SHA-256: `ff0cc5cfe25bcc71495271e911943af8482ca66ec9fcfb1cf99ce6c3e4e01bef`.
 
 | Runtime metadata | Recorded value |
 |---|---|
-| command_line | `["F:\\Projects\\gpu-memory-layout-playground\\build-tests-vs\\Release\\gpu_memory_layout_experiments.exe", "--experiment", "08_std430_std140_packed", "--iterations", "5", "--warmup", "2", "--size", "32M", "--output", "F:\\Projects\\gpu-memory-layout-playground\\experiments\\08_std430_std140_packed\\results\\tables\\benchmark_results.json"]` |
+| command_line | `["F:\\Projects\\gpu-memory-layout-playground\\build-tests-vs\\Release\\gpu_memory_layout_experiments.exe", "--experiment", "08_std430_std140_packed", "--iterations", "5", "--warmup", "2", "--size", "32M", "--output", "F:\\Projects\\gpu-memory-layout-playground\\experiments\\08_std430_std140_packed\\results\\tables\\.collection-iig_rl_f\\benchmark_results.json"]` |
 | driver_version | `2559967232` |
-| exported_at_utc | `2026-11-08T11:34:46.570485Z` |
+| exported_at_utc | `2026-12-12T18:55:12.104989Z` |
 | generator | `gpu_memory_layout_experiments` |
 | gpu_device_uuid | `da7acb583a2f9c0e88f36758750c1468` |
 | gpu_name | `NVIDIA GeForce RTX 2080 SUPER` |
 | gpu_timestamps_supported | `true` |
-| measurement_revision | `2026-11-08-remaining-review-fixes` |
-| provenance | `{"binary_sha256": "886b3d5d10e0f6d8578f59aff625d01e9400135d11d1db44b187554f5386c120", "git_revision": "262350e79e975b57082b15b324a8365dd8564897", "shader_bundle_file_count": 107, "shader_bundle_sha256": "dc82832bcd22dcbd2d2f9208d0112a92fc722922eec5119138669bd80b4cff1e", "source_tree_sha256": "799d9dd2b6f5c0b7bbea5ab30f5c8a1b587efe86fa2b431ddcf06e6c7201d6e4", "working_tree_dirty": true}` |
+| measurement_revision | `2026-12-12-benchmark-integrity` |
+| provenance | `{"binary_sha256": "418f9bb612b32387aba3827bf00c46b80d08c60413523ad64e39ed0a879c2672", "git_revision": "ae3621eacc55bb1da92d7bd515a30bba34032962", "shader_bundle_file_count": 107, "shader_bundle_sha256": "ede235ce22a143c18be3f858dc05ac7572adca16730987391847d6c86ff3ce2d", "source_tree_sha256": "4228a0682a802b79faf737a9476761986c63980cc74c12c23da6771f553dd9c3", "working_tree_dirty": false}` |
 | result_count | `15` |
 | row_count | `75` |
+| scratch_bytes_by_experiment | `{"08_std430_std140_packed": 33554432}` |
 | shader_binary_directory | `F:/Projects/gpu-memory-layout-playground/build-tests-vs/shaders` |
+| shader_resolution | `build_directory_only` |
 | timed_iterations | `5` |
 | validation_enabled | `false` |
 | vulkan_api_version | `1.4.341` |
@@ -31,6 +33,7 @@ Exported configuration and metric definitions (all distinct values):
 
 | Row-note field | Recorded values |
 |---|---|
+| gbps_basis | useful_payload |
 | gpu_time_scope | dispatch_and_host_visibility |
 
 ## Key measurements
@@ -39,22 +42,24 @@ All cases share the reported **problem_size=131072**, the largest size common to
 
 Dispatch counts remain separate because averaging different repetition counts would mix different GPU work.
 
-| Variant | Dispatches | Problem size | Samples | Median GPU ms | Median elements/s | Median GB/s |
+| Variant | Dispatches | Problem size | Samples | Median GPU ms | Median elements/s | Median useful GB/s |
 |---|---:|---:|---:|---:|---:|---:|
-| packed | 1 | 131072 | 5 | 7.212800 | 18172138.421 | 2.326034 |
-| std140 | 1 | 131072 | 5 | 7.222464 | 18147823.236 | 2.322921 |
-| std430 | 1 | 131072 | 5 | 6.662304 | 19673674.453 | 2.518230 |
+| packed | 1 | 131072 | 5 | 7.375584 | 17771067.349 | 2.274697 |
+| std140 | 1 | 131072 | 5 | 6.842336 | 19156030.923 | 2.451972 |
+| std430 | 1 | 131072 | 5 | 5.719968 | 22914813.509 | 2.933096 |
+
+- packed uses 64 of 64 record bytes (100.00%).
+- std140 uses 64 of 112 record bytes (57.14%).
+- std430 uses 64 of 80 record bytes (80.00%).
 
 ## Artifacts
 
 - Current raw data: [benchmark_results.json](./results/tables/benchmark_results.json).
-- Archives with exactly matching JSON content: [20261108_113446Z_remaining_review_fixes.json](./runs/nvidia_geforce_rtx_2080_super/20261108_113446Z_remaining_review_fixes.json).
+- Archives with exactly matching JSON content: [20261212_185512Z_benchmark_integrity.json](./runs/nvidia_geforce_rtx_2080_super/20261212_185512Z_benchmark_integrity.json).
 - [benchmark_summary.png](./results/charts/benchmark_summary.png)
-- [std430_std140_packed_bandwidth_efficiency_vs_size.png](./results/charts/std430_std140_packed_bandwidth_efficiency_vs_size.png)
 - [std430_std140_packed_gbps_vs_size.png](./results/charts/std430_std140_packed_gbps_vs_size.png)
 - [std430_std140_packed_gpu_ms_vs_size.png](./results/charts/std430_std140_packed_gpu_ms_vs_size.png)
 - [std430_std140_packed_layout_footprint.png](./results/charts/std430_std140_packed_layout_footprint.png)
-- [std430_std140_packed_logical_gbps_vs_size.png](./results/charts/std430_std140_packed_logical_gbps_vs_size.png)
 - [std430_std140_packed_layout_overview.csv](./results/tables/std430_std140_packed_layout_overview.csv)
 - [std430_std140_packed_multi_run_summary.csv](./results/tables/std430_std140_packed_multi_run_summary.csv)
 - [std430_std140_packed_relative_to_std430.csv](./results/tables/std430_std140_packed_relative_to_std430.csv)
@@ -67,5 +72,5 @@ Dispatch counts remain separate because averaging different repetition counts wo
 
 - This is an exploratory collection from one GPU/driver with a small timed sample. Timing differences alone do not establish an architectural cause, statistical significance, or a ranking on other devices.
 - GB/s follows the exported experiment metric definition. Useful payload, modeled shader accesses, and physical memory traffic are different quantities; cross-experiment GB/s comparisons require matching definitions.
-- These buffer layouts do not cover every feature-gated Vulkan scalar-layout mode.
+- GB/s counts useful payload. The fractions below describe record layout only. They cannot establish achieved memory bandwidth or transaction efficiency.
 - Derived table/chart links require verified content provenance, including source and tool hashes; the table above uses raw rows directly.

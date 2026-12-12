@@ -159,3 +159,49 @@ Both experiments explicitly estimate source-level storage-buffer requests, with 
 The integrated Release build passes all **57 CTest cases**, now including a **26-experiment GPU smoke matrix** with aggregation, claim-size, byte-formula, and GB/s contract checks. All **74 Python tests** pass. Both updated runtime translation units and the expanded smoke-test translation unit pass GCC warning checks and repository formatting; changed code passes compatible LLVM clang-tidy checks. The two shaders pass Vulkan 1.1 SPIR-V validation, and synchronization-validation runs pass all 12 measured rows without Vulkan errors.
 
 Experiments 38 and 40 have fresh five-iteration, two-warmup `32M` collections under revision `2026-11-08-contention-merge`, with regenerated reports, tables, and charts. The other 46 exports retain their `2026-11-08-remaining-review-fixes` measurements. A final audit verifies all **6,105 current rows**, matching archives and their respective recorded binary/source/shader hashes, **192 derived tables, 191 charts, and 479 local report links**. Historical archives and a local copy of the earlier measurement binary/shaders are preserved. The README identifies both measurement revisions and explains regeneration of Git-ignored local artifacts.
+
+## 2026-12-12 benchmark integrity review
+
+Commit `ae3621e` introduces measurement revision `2026-12-12-benchmark-integrity`.
+The native executable preflights selections, resolves omitted scratch budgets per
+experiment and exports the effective budgets. The collector records the executable,
+source and shader hashes, checks Git status including staged and untracked files,
+and requires the full shader bundle from the configured build directory. Failed
+provenance checks leave the last complete export in place.
+
+| Experiments | Changes and checks |
+|---|---|
+| 01, 05 | The write and no-op paths share bindings and a dependency sequence. Offset mapping reduces 17 modulo the problem size, including counts 1, 16, 17 and 18. |
+| 06, 07, 09, 44 | One-ULP checks detect unchanged mass and time-step fields. A third, invalid bucket value detects missing invisible outputs. All 38 deliberately broken rows failed while their controls passed. The pipeline report distinguishes useful payload from estimated requests. |
+| 08, 11 | Useful payload and record footprint have separate definitions. The stride sweep requires all seven source strides with contiguous writes and validates the source and padding. |
+| 10 | Signed binary16 exponent handling and round-to-nearest-even cover zeros, subnormals and carry boundaries. The budget search uses an overflow-safe upper midpoint. All 2,581,110 encoded seeds in the largest case matched NumPy binary16 bit for bit. The maximum absolute error against FP32 was 0.000728. |
+| 23–26 | The traffic models in 23 and 25 count eight bytes per global atomic read-modify-write. Experiment 24 checks both descriptor limits for six storage buffers. Experiment 26 uses signed percentage change relative to aligned bandwidth. |
+| 28, 35 | The staged and direct paths in 28 use matched inputs that change each iteration. A skipped timed kernel after a valid warmup fails at K=1. The curve includes K=1. Experiment 35 records memory properties and compares each footprint with a low-footprint baseline at the same placement. |
+| 38–40 | Paired culling strategies validate the same visible IDs. Schedulers receive identical ordered task costs. Both light distributions yield 6,359,254 overlaps at 698,880 lights, with matching candidate counts within each assignment strategy. |
+| 46–48 | All chain counts use permuted starting IDs. Results separate initial and dependent requests within the 64-load budget. Injected nonfinite timings stop dependent work at every tested upload, reset, transition, kernel and readback stage. |
+
+### Validation and measurement scope
+
+The Windows Release build passed 55 unit and 17 integration tests. The two
+Python suites passed 50 and 40 tests. GCC warning checks covered 35 changed
+translation units, clang-tidy reported no diagnostics on changed lines and
+`spirv-val` accepted 107 production modules for Vulkan 1.1.
+
+The native default selection completed all 48 experiments with one timed
+iteration and no warmup. With synchronization validation enabled, all 942 rows
+passed and had positive GPU times. The loader reported two missing Overwolf
+overlay manifests. There were no application validation diagnostics.
+
+The 21 experiments in the table have fresh measurements on the RTX 2080 SUPER,
+using five timed iterations after two warmups. Each used a 32 MiB total scratch
+budget except 35 (64 MiB to hold four buffers at matched sizes) and 47–48
+(128 MiB). All **4,265 timed rows** passed. These exports share the same
+clean source revision, binary and shader bundle. The other 27 experiments retain
+their November measurements. All 48 reports match the local renderer and the
+audit verified **6,135 rows, 192 derived tables, 189 charts and 477
+report links**, including an exact archive match per export.
+
+The measured ratios describe one device and a small sample. Repeated identical
+writes inside one chain cannot prove that every individual dispatch ran. Memory
+property flags do not measure physical residency, and timing alone cannot
+establish occupancy, cache behavior or physical traffic.

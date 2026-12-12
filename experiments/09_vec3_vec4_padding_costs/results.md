@@ -5,22 +5,24 @@
 - Current export: **75/75 correctness checks passed**, 3 variants, 5 problem sizes.
 - Report values below are recomputed directly from the linked current raw rows; no historical ranking or causal conclusion is retained.
 - Test status: this report generator validates exported data; build and test results are recorded only if present in the metadata below.
-- Raw export SHA-256: `f5f27db89d9f65666951e271e776f08de7b606fb13a41509774ec42a633f8f60`.
+- Raw export SHA-256: `f8206e16337d6ae4423174c1af3a4b279a8876a114385ac23909ab62fec64f2f`.
 
 | Runtime metadata | Recorded value |
 |---|---|
-| command_line | `["F:\\Projects\\gpu-memory-layout-playground\\build-tests-vs\\Release\\gpu_memory_layout_experiments.exe", "--experiment", "09_vec3_vec4_padding_costs", "--iterations", "5", "--warmup", "2", "--size", "32M", "--output", "F:\\Projects\\gpu-memory-layout-playground\\experiments\\09_vec3_vec4_padding_costs\\results\\tables\\benchmark_results.json"]` |
+| command_line | `["F:\\Projects\\gpu-memory-layout-playground\\build-tests-vs\\Release\\gpu_memory_layout_experiments.exe", "--experiment", "09_vec3_vec4_padding_costs", "--iterations", "5", "--warmup", "2", "--size", "32M", "--output", "F:\\Projects\\gpu-memory-layout-playground\\experiments\\09_vec3_vec4_padding_costs\\results\\tables\\.collection-6cy533k5\\benchmark_results.json"]` |
 | driver_version | `2559967232` |
-| exported_at_utc | `2026-11-08T11:34:53.893142Z` |
+| exported_at_utc | `2026-12-12T18:55:49.834071Z` |
 | generator | `gpu_memory_layout_experiments` |
 | gpu_device_uuid | `da7acb583a2f9c0e88f36758750c1468` |
 | gpu_name | `NVIDIA GeForce RTX 2080 SUPER` |
 | gpu_timestamps_supported | `true` |
-| measurement_revision | `2026-11-08-remaining-review-fixes` |
-| provenance | `{"binary_sha256": "886b3d5d10e0f6d8578f59aff625d01e9400135d11d1db44b187554f5386c120", "git_revision": "262350e79e975b57082b15b324a8365dd8564897", "shader_bundle_file_count": 107, "shader_bundle_sha256": "dc82832bcd22dcbd2d2f9208d0112a92fc722922eec5119138669bd80b4cff1e", "source_tree_sha256": "799d9dd2b6f5c0b7bbea5ab30f5c8a1b587efe86fa2b431ddcf06e6c7201d6e4", "working_tree_dirty": true}` |
+| measurement_revision | `2026-12-12-benchmark-integrity` |
+| provenance | `{"binary_sha256": "418f9bb612b32387aba3827bf00c46b80d08c60413523ad64e39ed0a879c2672", "git_revision": "ae3621eacc55bb1da92d7bd515a30bba34032962", "shader_bundle_file_count": 107, "shader_bundle_sha256": "ede235ce22a143c18be3f858dc05ac7572adca16730987391847d6c86ff3ce2d", "source_tree_sha256": "4228a0682a802b79faf737a9476761986c63980cc74c12c23da6771f553dd9c3", "working_tree_dirty": false}` |
 | result_count | `15` |
 | row_count | `75` |
+| scratch_bytes_by_experiment | `{"09_vec3_vec4_padding_costs": 33554432}` |
 | shader_binary_directory | `F:/Projects/gpu-memory-layout-playground/build-tests-vs/shaders` |
+| shader_resolution | `build_directory_only` |
 | timed_iterations | `5` |
 | validation_enabled | `false` |
 | vulkan_api_version | `1.4.341` |
@@ -41,14 +43,14 @@ Dispatch counts remain separate because averaging different repetition counts wo
 
 | Variant | Dispatches | Problem size | Samples | Median GPU ms | Median elements/s | Median GB/s |
 |---|---:|---:|---:|---:|---:|---:|
-| split_scalars | 1 | 215092 | 5 | 1.206496 | 178278253.720 | 15.688486 |
-| vec3_padded | 1 | 215092 | 5 | 6.195840 | 34715551.079 | 3.054968 |
-| vec4 | 1 | 215092 | 5 | 3.559008 | 60435941.701 | 5.318363 |
+| split_scalars | 1 | 215092 | 5 | 1.205728 | 178391809.761 | 15.698479 |
+| vec3_padded | 1 | 215092 | 5 | 6.404000 | 33587133.042 | 2.955668 |
+| vec4 | 1 | 215092 | 5 | 3.578528 | 60106278.336 | 5.289352 |
 
 ## Artifacts
 
 - Current raw data: [benchmark_results.json](./results/tables/benchmark_results.json).
-- Archives with exactly matching JSON content: [20261108_113453Z_remaining_review_fixes.json](./runs/nvidia_geforce_rtx_2080_super/20261108_113453Z_remaining_review_fixes.json).
+- Archives with exactly matching JSON content: [20261212_185549Z_benchmark_integrity.json](./runs/nvidia_geforce_rtx_2080_super/20261212_185549Z_benchmark_integrity.json).
 - [vec3_vec4_padding_median_gpu_ms.svg](./results/charts/vec3_vec4_padding_median_gpu_ms.svg)
 - [vec3_vec4_padding_summary.csv](./results/tables/vec3_vec4_padding_summary.csv)
 - Omitted 0 unbound CSV/chart files. Linked derived outputs are bound by SHA-256 to verified analyzer/plot code and sources including the exact current raw export.
@@ -57,5 +59,5 @@ Dispatch counts remain separate because averaging different repetition counts wo
 
 - This is an exploratory collection from one GPU/driver with a small timed sample. Timing differences alone do not establish an architectural cause, statistical significance, or a ranking on other devices.
 - GB/s follows the exported experiment metric definition. Useful payload, modeled shader accesses, and physical memory traffic are different quantities; cross-experiment GB/s comparisons require matching definitions.
-- Padding and field organization vary together, so differences do not isolate padding alone.
+- A one-ULP check verifies the time-step update. Padding and field organization vary together.
 - Derived table/chart links require verified content provenance, including source and tool hashes; the table above uses raw rows directly.

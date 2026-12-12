@@ -5,22 +5,24 @@
 - Current export: **30/30 correctness checks passed**, 6 variants, 1 problem sizes.
 - Report values below are recomputed directly from the linked current raw rows; no historical ranking or causal conclusion is retained.
 - Test status: this report generator validates exported data; build and test results are recorded only if present in the metadata below.
-- Raw export SHA-256: `17db0b4461faef1302704b841f1fef982a8e746efbaa3b069dde3bd656cc3847`.
+- Raw export SHA-256: `41394190146dff8d686f244d2fd8c7592738482f4de972e06a9c3beebded749b`.
 
 | Runtime metadata | Recorded value |
 |---|---|
-| command_line | `["F:\\Projects\\gpu-memory-layout-playground\\build-tests-vs\\Release\\gpu_memory_layout_experiments.exe", "--experiment", "25_spatial_binning_clustered_culling_capstone", "--iterations", "5", "--warmup", "2", "--size", "32M", "--output", "F:\\Projects\\gpu-memory-layout-playground\\experiments\\25_spatial_binning_clustered_culling_capstone\\results\\tables\\benchmark_results.json"]` |
+| command_line | `["F:\\Projects\\gpu-memory-layout-playground\\build-tests-vs\\Release\\gpu_memory_layout_experiments.exe", "--experiment", "25_spatial_binning_clustered_culling_capstone", "--iterations", "5", "--warmup", "2", "--size", "32M", "--output", "F:\\Projects\\gpu-memory-layout-playground\\experiments\\25_spatial_binning_clustered_culling_capstone\\results\\tables\\.collection-cpc6ybdj\\benchmark_results.json"]` |
 | driver_version | `2559967232` |
-| exported_at_utc | `2026-11-08T11:41:17.616671Z` |
+| exported_at_utc | `2026-12-12T18:57:42.823973Z` |
 | generator | `gpu_memory_layout_experiments` |
 | gpu_device_uuid | `da7acb583a2f9c0e88f36758750c1468` |
 | gpu_name | `NVIDIA GeForce RTX 2080 SUPER` |
 | gpu_timestamps_supported | `true` |
-| measurement_revision | `2026-11-08-remaining-review-fixes` |
-| provenance | `{"binary_sha256": "886b3d5d10e0f6d8578f59aff625d01e9400135d11d1db44b187554f5386c120", "git_revision": "262350e79e975b57082b15b324a8365dd8564897", "shader_bundle_file_count": 107, "shader_bundle_sha256": "dc82832bcd22dcbd2d2f9208d0112a92fc722922eec5119138669bd80b4cff1e", "source_tree_sha256": "799d9dd2b6f5c0b7bbea5ab30f5c8a1b587efe86fa2b431ddcf06e6c7201d6e4", "working_tree_dirty": true}` |
+| measurement_revision | `2026-12-12-benchmark-integrity` |
+| provenance | `{"binary_sha256": "418f9bb612b32387aba3827bf00c46b80d08c60413523ad64e39ed0a879c2672", "git_revision": "ae3621eacc55bb1da92d7bd515a30bba34032962", "shader_bundle_file_count": 107, "shader_bundle_sha256": "ede235ce22a143c18be3f858dc05ac7572adca16730987391847d6c86ff3ce2d", "source_tree_sha256": "4228a0682a802b79faf737a9476761986c63980cc74c12c23da6771f553dd9c3", "working_tree_dirty": false}` |
 | result_count | `6` |
 | row_count | `30` |
+| scratch_bytes_by_experiment | `{"25_spatial_binning_clustered_culling_capstone": 33554432}` |
 | shader_binary_directory | `F:/Projects/gpu-memory-layout-playground/build-tests-vs/shaders` |
+| shader_resolution | `build_directory_only` |
 | timed_iterations | `5` |
 | validation_enabled | `false` |
 | vulkan_api_version | `1.4.341` |
@@ -32,13 +34,16 @@ Exported configuration and metric definitions (all distinct values):
 | Row-note field | Recorded values |
 |---|---|
 | active_bin_count | 20, 64, 8 |
+| atomic_rmw_model_bytes | 8 |
 | bin_list_span_bytes | 32505856 |
 | counter_span_bytes | 256 |
+| gbps_basis | estimated_source_level_storage_buffer_bytes |
 | gpu_time_scope | kernel_work_and_host_visibility_dependency |
 | input_span_bytes | 1015808 |
 | mean_active_bin_load | 15872.000000, 1984.000000, 6348.800000 |
 | scratch_size_bytes | 33554432 |
 | seed | 1476052534, 285682394, 641211877 |
+| traffic_model | source_storage_buffer_operations_not_physical_dram |
 | validation_mode | per_bin_sorted_entity_ids |
 
 ## Key measurements
@@ -49,17 +54,17 @@ Dispatch counts remain separate because averaging different repetition counts wo
 
 | Variant | Dispatches | Problem size | Samples | Median GPU ms | Median elements/s | Median GB/s |
 |---|---:|---:|---:|---:|---:|---:|
-| coherent_append_clustered | 1 | 126976 | 5 | 0.303680 | 418124341.412 | 6.689989 |
-| coherent_append_uniform_dense | 1 | 126976 | 5 | 0.274144 | 463172639.197 | 7.410762 |
-| coherent_append_uniform_sparse | 1 | 126976 | 5 | 0.322112 | 394198291.278 | 6.307173 |
-| global_append_clustered | 1 | 126976 | 5 | 2.448000 | 51869281.046 | 0.829908 |
-| global_append_uniform_dense | 1 | 126976 | 5 | 2.563680 | 49528802.347 | 0.792461 |
-| global_append_uniform_sparse | 1 | 126976 | 5 | 3.011840 | 42158946.026 | 0.674543 |
+| coherent_append_clustered | 1 | 126976 | 5 | 0.259776 | 488790342.449 | 9.775807 |
+| coherent_append_uniform_dense | 1 | 126976 | 5 | 0.229088 | 554267355.776 | 11.085347 |
+| coherent_append_uniform_sparse | 1 | 126976 | 5 | 0.232000 | 547310344.828 | 10.946207 |
+| global_append_clustered | 1 | 126976 | 5 | 2.352992 | 53963634.385 | 1.079273 |
+| global_append_uniform_dense | 1 | 126976 | 5 | 2.109376 | 60196001.092 | 1.203920 |
+| global_append_uniform_sparse | 1 | 126976 | 5 | 2.589216 | 49040327.265 | 0.980807 |
 
 ## Artifacts
 
 - Current raw data: [benchmark_results.json](./results/tables/benchmark_results.json).
-- Archives with exactly matching JSON content: [20261108_114117Z_remaining_review_fixes.json](./runs/nvidia_geforce_rtx_2080_super/20261108_114117Z_remaining_review_fixes.json).
+- Archives with exactly matching JSON content: [20261212_185742Z_benchmark_integrity.json](./runs/nvidia_geforce_rtx_2080_super/20261212_185742Z_benchmark_integrity.json).
 - [spatial_binning_clustered_culling_capstone_estimated_gbps.png](./results/charts/spatial_binning_clustered_culling_capstone_estimated_gbps.png)
 - [spatial_binning_clustered_culling_capstone_median_gpu_ms.png](./results/charts/spatial_binning_clustered_culling_capstone_median_gpu_ms.png)
 - [spatial_binning_clustered_culling_capstone_speedup_vs_global.png](./results/charts/spatial_binning_clustered_culling_capstone_speedup_vs_global.png)
@@ -73,5 +78,5 @@ Dispatch counts remain separate because averaging different repetition counts wo
 
 - This is an exploratory collection from one GPU/driver with a small timed sample. Timing differences alone do not establish an architectural cause, statistical significance, or a ranking on other devices.
 - GB/s follows the exported experiment metric definition. Useful payload, modeled shader accesses, and physical memory traffic are different quantities; cross-experiment GB/s comparisons require matching definitions.
-- CPU sorting is outside the measured kernel; results do not establish end-to-end sorting amortization.
+- Each entity requests eight input bytes, an eight-byte counter update and a four-byte list write. GPU timing excludes CPU sorting.
 - Derived table/chart links require verified content provenance, including source and tool hashes; the table above uses raw rows directly.

@@ -5,22 +5,24 @@
 - Current export: **30/30 correctness checks passed**, 2 variants, 3 problem sizes.
 - Report values below are recomputed directly from the linked current raw rows; no historical ranking or causal conclusion is retained.
 - Test status: this report generator validates exported data; build and test results are recorded only if present in the metadata below.
-- Raw export SHA-256: `1820e56779051185878cb3a6a00823f6d38c5c7e21ba3c5bb609814fba9f23f2`.
+- Raw export SHA-256: `1c485f8c1cbfc3e3fd60b20a7fab7e2360938705caf2acb0cfb7c226485cdc26`.
 
 | Runtime metadata | Recorded value |
 |---|---|
-| command_line | `["F:\\Projects\\gpu-memory-layout-playground\\build-tests-vs\\Release\\gpu_memory_layout_experiments.exe", "--experiment", "06_aos_vs_soa", "--iterations", "5", "--warmup", "2", "--size", "32M", "--output", "F:\\Projects\\gpu-memory-layout-playground\\experiments\\06_aos_vs_soa\\results\\tables\\benchmark_results.json"]` |
+| command_line | `["F:\\Projects\\gpu-memory-layout-playground\\build-tests-vs\\Release\\gpu_memory_layout_experiments.exe", "--experiment", "06_aos_vs_soa", "--iterations", "5", "--warmup", "2", "--size", "32M", "--output", "F:\\Projects\\gpu-memory-layout-playground\\experiments\\06_aos_vs_soa\\results\\tables\\.collection-9w3f8cq9\\benchmark_results.json"]` |
 | driver_version | `2559967232` |
-| exported_at_utc | `2026-11-08T11:34:19.670615Z` |
+| exported_at_utc | `2026-12-12T18:55:22.396809Z` |
 | generator | `gpu_memory_layout_experiments` |
 | gpu_device_uuid | `da7acb583a2f9c0e88f36758750c1468` |
 | gpu_name | `NVIDIA GeForce RTX 2080 SUPER` |
 | gpu_timestamps_supported | `true` |
-| measurement_revision | `2026-11-08-remaining-review-fixes` |
-| provenance | `{"binary_sha256": "886b3d5d10e0f6d8578f59aff625d01e9400135d11d1db44b187554f5386c120", "git_revision": "262350e79e975b57082b15b324a8365dd8564897", "shader_bundle_file_count": 107, "shader_bundle_sha256": "dc82832bcd22dcbd2d2f9208d0112a92fc722922eec5119138669bd80b4cff1e", "source_tree_sha256": "799d9dd2b6f5c0b7bbea5ab30f5c8a1b587efe86fa2b431ddcf06e6c7201d6e4", "working_tree_dirty": true}` |
+| measurement_revision | `2026-12-12-benchmark-integrity` |
+| provenance | `{"binary_sha256": "418f9bb612b32387aba3827bf00c46b80d08c60413523ad64e39ed0a879c2672", "git_revision": "ae3621eacc55bb1da92d7bd515a30bba34032962", "shader_bundle_file_count": 107, "shader_bundle_sha256": "ede235ce22a143c18be3f858dc05ac7572adca16730987391847d6c86ff3ce2d", "source_tree_sha256": "4228a0682a802b79faf737a9476761986c63980cc74c12c23da6771f553dd9c3", "working_tree_dirty": false}` |
 | result_count | `6` |
 | row_count | `30` |
+| scratch_bytes_by_experiment | `{"06_aos_vs_soa": 33554432}` |
 | shader_binary_directory | `F:/Projects/gpu-memory-layout-playground/build-tests-vs/shaders` |
+| shader_resolution | `build_directory_only` |
 | timed_iterations | `5` |
 | validation_enabled | `false` |
 | vulkan_api_version | `1.4.341` |
@@ -46,13 +48,13 @@ Dispatch counts remain separate because averaging different repetition counts wo
 
 | Variant | Dispatches | Problem size | Samples | Median GPU ms | Median elements/s | Median GB/s |
 |---|---:|---:|---:|---:|---:|---:|
-| aos | 1 | 524288 | 5 | 17.483584 | 29987444.222 | 1.439397 |
-| soa | 1 | 524288 | 5 | 1.331872 | 393647437.592 | 18.895077 |
+| aos | 1 | 524288 | 5 | 18.333056 | 28597959.882 | 1.372702 |
+| soa | 1 | 524288 | 5 | 1.336672 | 392233846.448 | 18.827225 |
 
 ## Artifacts
 
 - Current raw data: [benchmark_results.json](./results/tables/benchmark_results.json).
-- Archives with exactly matching JSON content: [20261108_113419Z_remaining_review_fixes.json](./runs/nvidia_geforce_rtx_2080_super/20261108_113419Z_remaining_review_fixes.json).
+- Archives with exactly matching JSON content: [20261212_185522Z_benchmark_integrity.json](./runs/nvidia_geforce_rtx_2080_super/20261212_185522Z_benchmark_integrity.json).
 - [aos_vs_soa_gbps_vs_size.png](./results/charts/aos_vs_soa_gbps_vs_size.png)
 - [aos_vs_soa_gpu_ms_vs_size.png](./results/charts/aos_vs_soa_gpu_ms_vs_size.png)
 - [benchmark_summary.png](./results/charts/benchmark_summary.png)
@@ -66,5 +68,5 @@ Dispatch counts remain separate because averaging different repetition counts wo
 
 - This is an exploratory collection from one GPU/driver with a small timed sample. Timing differences alone do not establish an architectural cause, statistical significance, or a ranking on other devices.
 - GB/s follows the exported experiment metric definition. Useful payload, modeled shader accesses, and physical memory traffic are different quantities; cross-experiment GB/s comparisons require matching definitions.
-- Active field operations are matched, but physical memory transactions require compiler or profiler evidence.
+- Each layout updates the same fields. A one-ULP mass check rejects unchanged seeds. Physical transaction counts require separate evidence.
 - Derived table/chart links require verified content provenance, including source and tool hashes; the table above uses raw rows directly.

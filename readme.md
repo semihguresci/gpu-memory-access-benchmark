@@ -58,23 +58,28 @@ Useful flags:
 - `--verbose-progress` enables detailed process logs; default runs stay quiet.
 - `--binary <path>` pins the benchmark executable when a stale build path would otherwise be selected.
 
-## Results Snapshot
-The current reports use measurement revision `2026-11-08-remaining-review-fixes`,
-with experiments 38 and 40 refreshed under `2026-11-08-contention-merge` after
-integrating the workgroup contention optimizations from `main`.
-Together, the current exports pass **6,105 of 6,105 timed rows across all 48 experiments**.
-All 48 reports were refreshed, with **192 derived tables and 191 charts** verified
-against their recorded source and tool hashes. Reports identify the exact raw
-export, matching archive, binary, source-tree, and shader-bundle provenance.
+The native executable uses 4 MiB per experiment when you omit `--size`, with 8 MiB for radix sort (34) and 128 MiB for block reordering (47). An explicit `--size` sets the same total budget for each selected experiment. The Python collector uses the separate `default_size` entries in the manifest.
 
-Older archived measurements use earlier workload, synchronization, validation, or
-byte-accounting definitions and remain separate from the current revision. See
-the [review fixes and validation record](./docs/experiment_integrity_fixes.md).
+## Results Snapshot
+
+The December 2026 refresh covers 21 experiments under measurement revision
+`2026-12-12-benchmark-integrity`. The other 27 retain their November measurements.
+Across all 48 experiments, **6,135 of 6,135 timed rows passed correctness checks**.
+The local audit verified **192 derived tables and 189 charts** against
+their recorded source and tool hashes.
+
+- [Experiment 10](./experiments/10_scalar_type_width_sweep/results.md) reports maximum absolute error of 0.000728 for binary16 storage against FP32 at 2,581,110 elements.
+- [Experiment 28](./experiments/28_device_local_vs_host_visible_heap_placement/results.md) shows a staged/direct median GPU time ratio of 1.741 at one dispatch and 0.908 at two, including the staged copies.
+- [Experiment 35](./experiments/35_occupancy_modeling/results.md) compares shared-memory settings separately for host-visible and staged device-local buffers. Timing excludes transfers.
+
+The [review fixes and validation record](./docs/experiment_integrity_fixes.md)
+lists the affected experiments and measurement limits. Historical runs with
+different workload or metric definitions are kept separate.
 
 | Experiment | Measured comparison | Current evidence |
 | --- | --- | --- |
 | SoA vs AoS | Matching eight field reads and four field stores with a common 48-byte payload | [Experiment 06 results](./experiments/06_aos_vs_soa/results.md) |
-| Coalesced vs Strided | Strides `1, 2, 4, 8, 16, 32, 64`; physical span also changes | [Experiment 11 results](./experiments/11_coalesced_vs_strided/results.md) |
+| Coalesced vs Strided | Source strides `1, 2, 4, 8, 16, 32, 64` with contiguous output and a varying source span | [Experiment 11 results](./experiments/11_coalesced_vs_strided/results.md) |
 | Read reuse | Invocation-index schedules over repeated source values; temporal execution order is not guaranteed | [Experiment 14 results](./experiments/14_read_reuse_cache_locality/results.md) |
 | Memory bandwidth sweep | Read/write/copy requested-byte throughput over the configured size range | [Experiment 15 results](./experiments/15_bandwidth_saturation_sweep/results.md) |
 | Shared memory | Direct versus tiled stencil at matching reuse radius | [Experiment 16 results](./experiments/16_shared_memory_tiling/results.md) |
@@ -85,15 +90,14 @@ the [review fixes and validation record](./docs/experiment_integrity_fixes.md).
 | GPU | Desktop: `NVIDIA GeForce RTX 2080 SUPER` (`Vulkan 1.4.341`, NVIDIA driver `610.88`) |
 | Mobile track | `Adreno` validation is planned as a cross-GPU extension, not yet part of the measured baseline |
 | Measurement | GPU timestamp queries, median GPU time as the primary metric, `p95` for stability |
-| Current refresh | `32 MiB` total scratch per experiment, except experiments 34, 47, and 48 at `128 MiB`; five timed iterations and two warmups |
+| Current refresh | Five timed iterations and two warmups. Total scratch is `32 MiB`, with `64 MiB` for 35 and `128 MiB` for 34, 47 and 48 |
 | Outputs | Raw JSON exports, CSV summaries, PNG charts, and per-experiment `results.md` reports |
 
 ## Validation
-As of the 2026-11-08 review, the Release build passes **57 CTest cases** (50 unit
-and seven integration cases) and **74 Python tests**. One integration case runs
-a **26-experiment GPU smoke matrix**; the full 48-experiment collection above is
-separate run evidence. The modified production translation units pass the required
-GCC warning checks, and changed code passes the repository clang-tidy checks.
+On 12 December 2026 the Release build passed **72 CTest cases** (55 unit and
+17 integration) and **90 Python tests**. GPU integration covers all 48 native
+defaults, a separate 26-experiment matrix and deliberate validation failures.
+The synchronization-validation run passed all 942 measured rows on the device above.
 
 After configuring the test preset, build and run the automated suites:
 
@@ -123,7 +127,7 @@ Representative enabled studies:
 | Status | Experiment | Purpose |
 | --- | --- | --- |
 | Enabled | AoS vs SoA | Layout efficiency for field-wise kernels |
-| Enabled | Coalesced vs Strided | Memory transaction efficiency under stride |
+| Enabled | Coalesced vs Strided | Source stride and address span with contiguous writes |
 | Enabled | Cache line utilization and reuse distance | Locality and replay cost |
 | Enabled | Memory bandwidth saturation | Steady-state throughput limits |
 | Enabled | Shared memory vs global memory | Whether staging overhead is repaid |
@@ -133,7 +137,7 @@ Representative enabled studies:
 | Enabled | BVH Node Layout | Compact versus padded storage in a flat node-access proxy |
 | Enabled | GPU-Driven Pipeline Blocks | Staged versus fused compute pipeline building blocks |
 | Enabled | Cross-GPU Reproducibility | Deterministic probes for cross-run and cross-GPU comparison |
-| Enabled | Dependent Load Latency | Pointer-chase chains separating latency from memory-level parallelism |
+| Enabled | Dependent Load Latency | Aggregate cost per requested load across chain counts with permuted starting addresses |
 | Enabled | Block Reorder Factorial | 2x2 factorial over block order and within-block lane order with residency controls |
 | Enabled | Buffer Vs Image Representation | Same 2D dataset across flat buffer layouts and storage/sampled image paths |
 
