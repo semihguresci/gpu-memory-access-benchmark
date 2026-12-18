@@ -27,6 +27,8 @@ The repository currently tracks **55 enabled Vulkan compute experiments**.
 - Experiments `34-48`: advanced rendering and systems investigations, including radix sort, BVH layout, culling, tiled light assignment, persistent queues, subgroup operations, async overlap, ray-friendly layouts, GPU-driven pipeline blocks, cross-GPU reproducibility, dependent-load latency, access-pattern factorials, and buffer-versus-image representations.
 - Experiments `49-55` add vector addition, SAXPY, matrix multiplication, convolution, sparse matrix multiplication, particle simulation and neural network inference. The sequence also uses 33, 21, 22, 23 and 34.
 
+Read [GPU memory experiments, part 11 — from vector addition to neural network inference](docs/experiment_49_55_blog.md) for a walkthrough of experiments 49–55, or open the [offline HTML edition](output/html/experiments-49-55.html).
+
 Canonical experiment metadata lives in [`config/experiment_manifest.json`](./config/experiment_manifest.json). Each experiment owns its local notes and artifacts under `experiments/<id>/`, including `README.md`, `plan.md`, `results.md`, generated `results/` charts/tables, and archived `runs/` when data has been collected.
 
 The repository tracks source, scripts, and Markdown reports. Generated `results/`

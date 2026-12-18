@@ -13,6 +13,7 @@ This folder contains the planning, architecture, and research-positioning notes 
 8. [Twelve Vulkan compute exercises](algorithm_experiments.md)
 
 ## Results-First Documents
+- [GPU memory experiments, part 11 — from vector addition to neural network inference](experiment_49_55_blog.md) walks through the shaders, controls and measurements for experiments 49–55.
 - [When a 9.9× GPU speedup takes nine uses to pay off](gpu_scaling_study.md) compares all 43 implementations across twelve Vulkan experiments and tests the effect of particle count in randomized runs.
 - The [companion report](gpu_scaling_followup.md) details conversion costs, transfers, CPU checks and board telemetry.
 - [research_overview.md](research_overview.md): public-facing project brief, methodology, key results, and priority extensions.
