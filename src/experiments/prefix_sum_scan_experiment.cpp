@@ -2,6 +2,7 @@
 
 #include "utils/buffer_utils.hpp"
 #include "utils/experiment_metrics.hpp"
+#include "utils/iteration_profile.hpp"
 #include "utils/vulkan_compute_utils.hpp"
 #include "vulkan_context.hpp"
 
@@ -748,11 +749,13 @@ bool run_variant(VulkanContext& context, const BenchmarkRunner& runner, const Bu
     }
 
     for (int iteration = 0; iteration < runner.timed_iterations(); ++iteration) {
+        IterationProfile profile(runner.profile_run());
         const auto start = std::chrono::high_resolution_clock::now();
 
         fill_sentinel_values(output_values, logical_count);
         fill_sentinel_values(block_totals_values, max_block_count);
         fill_sentinel_values(block_prefix_values, max_block_count);
+        profile.mark_prepare();
 
         const double dispatch_ms = context.measure_gpu_time_ms([&](VkCommandBuffer command_buffer) {
             vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, scan_resources.pipeline);
@@ -782,6 +785,7 @@ bool run_variant(VulkanContext& context, const BenchmarkRunner& runner, const Bu
         });
 
         const auto end = std::chrono::high_resolution_clock::now();
+        profile.mark_dispatch();
         const std::chrono::duration<double, std::milli> end_to_end_ms = end - start;
 
         const bool dispatch_ok = std::isfinite(dispatch_ms) && dispatch_ms > 0.0;
@@ -790,6 +794,7 @@ bool run_variant(VulkanContext& context, const BenchmarkRunner& runner, const Bu
                              validate_values(block_totals_values, reference_block_totals);
 
         const bool correctness_pass = dispatch_ok && data_ok;
+        profile.mark_validation();
         output.all_points_correct = output.all_points_correct && correctness_pass;
 
         std::string notes;
@@ -800,6 +805,7 @@ bool run_variant(VulkanContext& context, const BenchmarkRunner& runner, const Bu
                                                                   buffers.block_scan_scratch_buffer.size));
         append_case_notes(notes, items_per_thread, logical_count, block_elements, block_count,
                           block_scan_items_per_thread, max_block_count, correctness_pass, dispatch_ok);
+        profile.append_notes(notes);
 
         if (verbose_progress) {
             std::cout << "[" << kExperimentId << "] timed " << (iteration + 1) << "/" << runner.timed_iterations()
@@ -925,7 +931,11 @@ PrefixSumScanExperimentOutput run_prefix_sum_scan_experiment(VulkanContext& cont
         return output;
     }
 
-    for (const uint32_t items_per_thread : kItemsPerThreadValues) {
+    auto item_counts = kItemsPerThreadValues;
+    if (runner.profile_reversed()) {
+        std::ranges::reverse(item_counts);
+    }
+    for (const uint32_t items_per_thread : item_counts) {
         if (!run_variant(context, runner, buffers, scan_resources, apply_resources, items_per_thread, logical_count,
                          max_block_count, output, config)) {
             output.all_points_correct = false;

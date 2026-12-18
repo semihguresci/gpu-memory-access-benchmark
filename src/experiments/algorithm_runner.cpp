@@ -2,6 +2,7 @@
 
 #include "utils/buffer_utils.hpp"
 #include "utils/experiment_metrics.hpp"
+#include "utils/iteration_profile.hpp"
 #include "utils/vulkan_compute_utils.hpp"
 #include "vulkan_context.hpp"
 
@@ -13,6 +14,7 @@
 #include <numeric>
 #include <ranges>
 #include <sstream>
+#include <utility>
 
 namespace Algorithm {
 namespace {
@@ -168,26 +170,34 @@ bool prepare_resources(VulkanContext& context, Resources& resources, const Case&
     return true;
 }
 
-bool upload(VulkanContext& context, const Resources& resources, uint32_t binding, const Words& data) {
+double upload(VulkanContext& context, const Resources& resources, uint32_t binding, const Words& data) {
     if (data.empty()) {
-        return true;
+        return 0.0;
     }
     const auto& target = resources.storage[binding];
     std::memcpy(resources.mapped, data.data(), data.size() * sizeof(uint32_t));
-    return std::isfinite(context.measure_gpu_time_ms([&](VkCommandBuffer commands) {
+    return context.measure_gpu_time_ms([&](VkCommandBuffer commands) {
         const VkBufferCopy copy{.srcOffset = 0, .dstOffset = 0, .size = target.size};
         vkCmdCopyBuffer(commands, resources.staging.buffer, target.buffer, 1, &copy);
         Compute::record_transfer_write_to_compute_read_write_barrier(commands, target.buffer, target.size);
-    }));
+    });
 }
 
-bool prepare_output(VulkanContext& context, const Resources& resources, const Case& workload) {
+double upload_inputs(VulkanContext& context, const Resources& resources, const Case& workload) {
+    const double first = upload(context, resources, 0, workload.input_a);
+    if (!std::isfinite(first)) {
+        return first;
+    }
+    return first + upload(context, resources, 1, workload.input_b);
+}
+
+double prepare_output(VulkanContext& context, const Resources& resources, const Case& workload) {
     // No unwritten word can match. The staging copy is also the readback destination,
     // so even omitting the return transfer cannot leave a previous correct sample.
     std::ranges::transform(workload.expected, static_cast<uint32_t*>(resources.mapped), [](uint32_t word) {
         return ~word;
     });
-    return std::isfinite(context.measure_gpu_time_ms([&](VkCommandBuffer commands) {
+    return context.measure_gpu_time_ms([&](VkCommandBuffer commands) {
         const auto& output = resources.storage[kOutput];
         const VkBufferCopy copy{.srcOffset = 0, .dstOffset = 0, .size = output.size};
         vkCmdCopyBuffer(commands, resources.staging.buffer, output.buffer, 1, &copy);
@@ -197,7 +207,7 @@ bool prepare_output(VulkanContext& context, const Resources& resources, const Ca
             vkCmdFillBuffer(commands, workspace.buffer, 0, workspace.size, 0x7FC00000U);
             Compute::record_transfer_write_to_compute_read_write_barrier(commands, workspace.buffer, workspace.size);
         }
-    }));
+    });
 }
 
 double dispatch(VulkanContext& context, const Resources& resources, const Case& workload) {
@@ -223,14 +233,14 @@ double dispatch(VulkanContext& context, const Resources& resources, const Case& 
     });
 }
 
-bool readback(VulkanContext& context, const Resources& resources) {
-    return std::isfinite(context.measure_gpu_time_ms([&](VkCommandBuffer commands) {
+double readback(VulkanContext& context, const Resources& resources) {
+    return context.measure_gpu_time_ms([&](VkCommandBuffer commands) {
         const auto& output = resources.storage[kOutput];
         Compute::record_compute_write_to_transfer_read_barrier(commands, output.buffer, output.size);
         const VkBufferCopy copy{.srcOffset = 0, .dstOffset = 0, .size = output.size};
         vkCmdCopyBuffer(commands, output.buffer, resources.staging.buffer, 1, &copy);
         Compute::record_transfer_write_to_host_read_barrier(commands, resources.staging.buffer, output.size);
-    }));
+    });
 }
 
 std::string case_notes(const Case& workload, const Config& config, VkDeviceSize live_bytes,
@@ -277,8 +287,9 @@ bool measure_case(VulkanContext& context, const BenchmarkRunner& runner, const C
         std::cout << "[" << name << "] " << workload.passes.size() << " dispatches per sample\n";
     }
     Resources resources(context.device());
+    const bool profiling = runner.profile_run() > 0;
     if (!prepare_resources(context, resources, workload, sizes, staging_bytes) ||
-        !upload(context, resources, 0, workload.input_a) || !upload(context, resources, 1, workload.input_b)) {
+        (!profiling && !std::isfinite(upload_inputs(context, resources, workload)))) {
         output.error_message = name + " setup or upload failed";
         return false;
     }
@@ -286,17 +297,36 @@ bool measure_case(VulkanContext& context, const BenchmarkRunner& runner, const C
     std::vector<double> samples;
     samples.reserve(static_cast<std::size_t>(runner.timed_iterations()));
     for (int iteration = -runner.warmup_iterations(); iteration < runner.timed_iterations(); ++iteration) {
+        IterationProfile profile(runner.profile_run());
+        double upload_ms = 0.0;
+        if (profiling) {
+            upload_ms = upload_inputs(context, resources, workload);
+            if (!std::isfinite(upload_ms)) {
+                output.error_message = name + " input upload failed";
+                return false;
+            }
+            profile.mark_upload();
+        }
         const auto start = std::chrono::steady_clock::now();
-        if (!prepare_output(context, resources, workload)) {
+        const double prepare_ms = prepare_output(context, resources, workload);
+        if (!std::isfinite(prepare_ms)) {
             output.error_message = name + " output preparation failed";
             return false;
         }
+        profile.mark_prepare();
         const double gpu_ms = dispatch(context, resources, workload);
-        if (!std::isfinite(gpu_ms) || gpu_ms <= 0.0 || !readback(context, resources)) {
+        profile.mark_dispatch();
+        if (!std::isfinite(gpu_ms) || gpu_ms <= 0.0) {
+            output.error_message = name + " dispatch timing failed";
+            return false;
+        }
+        const double readback_ms = readback(context, resources);
+        if (!std::isfinite(readback_ms)) {
             output.error_message = name + " dispatch timing or readback failed";
             return false;
         }
         const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - start;
+        profile.mark_readback();
         const auto* actual = static_cast<const uint32_t*>(resources.mapped);
         const auto mismatch = std::mismatch(workload.expected.begin(), workload.expected.end(), actual);
         if (mismatch.first != workload.expected.end()) {
@@ -306,8 +336,19 @@ bool measure_case(VulkanContext& context, const BenchmarkRunner& runner, const C
                                    ", observed " + std::to_string(*mismatch.second) + ")";
             return false;
         }
+        profile.mark_validation();
         if (iteration < 0) {
             continue;
+        }
+        std::string row_notes = notes;
+        if (profiling) {
+            profile.append_notes(row_notes);
+            row_notes += ";layout_once_ns=" + std::to_string(workload.layout_prepare_ns) +
+                         ";upload_gpu_ns=" + std::to_string(std::llround(upload_ms * 1e6)) +
+                         ";prepare_gpu_ns=" + std::to_string(std::llround(prepare_ms * 1e6)) +
+                         ";readback_gpu_ns=" + std::to_string(std::llround(readback_ms * 1e6)) + ";upload_bytes=" +
+                         std::to_string((workload.input_a.size() + workload.input_b.size()) * sizeof(uint32_t)) +
+                         ";readback_bytes=" + std::to_string(sizes[kOutput]);
         }
         samples.push_back(gpu_ms);
         output.rows.push_back(
@@ -321,7 +362,7 @@ bool measure_case(VulkanContext& context, const BenchmarkRunner& runner, const C
              .throughput = ExperimentMetrics::compute_throughput_elements_per_second(workload.problem_size, 1, gpu_ms),
              .gbps = ExperimentMetrics::compute_effective_gbps_from_bytes(workload.estimated_bytes, gpu_ms),
              .correctness_pass = true,
-             .notes = notes});
+             .notes = std::move(row_notes)});
     }
     output.summary_results.push_back(BenchmarkRunner::summarize_samples(name, samples));
     return true;
@@ -336,7 +377,9 @@ bool run(VulkanContext& context, const BenchmarkRunner& runner, const Config& co
         output.success = false;
         return false;
     }
-    output.success = experiment(config.scratch_size_bytes,
+    output.success = experiment({.scratch_bytes = config.scratch_size_bytes,
+                                 .profile = runner.profile_run() > 0,
+                                 .reversed = runner.profile_reversed()},
                                 [&](const Case& workload) {
                                     return measure_case(context, runner, config, workload, output);
                                 }) &&

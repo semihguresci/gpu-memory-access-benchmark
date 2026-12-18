@@ -35,6 +35,14 @@ double percentile_from_sorted_samples(const std::vector<double>& samples, double
 BenchmarkRunner::BenchmarkRunner(BenchmarkConfig config) : config_(config) {
 }
 
+int BenchmarkRunner::profile_run() const {
+    return config_.profile_run;
+}
+
+bool BenchmarkRunner::profile_reversed() const {
+    return profile_run() > 0 && profile_run() % 2 == 0;
+}
+
 BenchmarkResult BenchmarkRunner::run(const std::string& name, const std::function<void()>& fn) const {
     for (int i = 0; i < config_.warmup_iterations; ++i) {
         fn();

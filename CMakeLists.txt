@@ -60,6 +60,7 @@ add_executable(gpu_memory_layout_experiments
     src/utils/buffer_utils.cpp
     src/utils/scalar_type_width_utils.cpp
     src/benchmark_runner.cpp
+    src/utils/iteration_profile.cpp
 )
 
 target_include_directories(gpu_memory_layout_experiments

@@ -5,7 +5,7 @@
 
 namespace Algorithm {
 
-bool neural_network_inference(uint64_t scratch_bytes, const Measure& measure);
+bool neural_network_inference(WorkloadConfig config, const Measure& measure);
 
 } // namespace Algorithm
 

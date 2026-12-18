@@ -2,12 +2,14 @@
 
 #include "utils/buffer_utils.hpp"
 #include "utils/experiment_metrics.hpp"
+#include "utils/iteration_profile.hpp"
 #include "utils/vulkan_compute_utils.hpp"
 #include "vulkan_context.hpp"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <limits>
@@ -422,19 +424,28 @@ bool run_case(VulkanContext& context, const BenchmarkRunner& runner, const Buffe
                       << ", input_elements=" << problem_size
                       << ", dispatch_ok=" << (std::isfinite(dispatch_ms) ? "true" : "false")
                       << ", correctness=" << (correctness_pass ? "true" : "false") << "\n";
+            if (runner.profile_run() > 0) {
+                return false;
+            }
         }
     }
 
     for (int iteration = 0; iteration < runner.timed_iterations(); ++iteration) {
+        IterationProfile profile(runner.profile_run());
         fill_input_values(staging_values, problem_size);
+        profile.mark_prepare();
         const uint32_t reference_sum = compute_reference_sum(staging_values, problem_size);
+        profile.mark_reference();
 
         const auto start = std::chrono::high_resolution_clock::now();
         const double upload_ms = run_upload_stage(context, buffers.staging, buffers.input_device, input_bytes);
+        profile.mark_upload();
         const double dispatch_ms =
             run_dispatch_stage(context, pipeline_resources, buffers.output_device, problem_size, group_count_x);
+        profile.mark_dispatch();
         const double readback_ms = run_readback_stage(context, buffers.output_device, buffers.staging);
         const auto end = std::chrono::high_resolution_clock::now();
+        profile.mark_readback();
         const std::chrono::duration<double, std::milli> end_to_end_ms = end - start;
 
         const bool upload_ok = std::isfinite(upload_ms);
@@ -442,6 +453,7 @@ bool run_case(VulkanContext& context, const BenchmarkRunner& runner, const Buffe
         const bool readback_ok = std::isfinite(readback_ms);
         const bool correctness_pass =
             upload_ok && dispatch_ok && readback_ok && validate_output_sum(staging_values[0], reference_sum);
+        profile.mark_validation();
 
         output.all_points_correct = output.all_points_correct && correctness_pass;
         dispatch_samples.push_back(dispatch_ms);
@@ -450,6 +462,11 @@ bool run_case(VulkanContext& context, const BenchmarkRunner& runner, const Buffe
         append_note(notes, "host_read_dependency=transfer_to_host_in_readback_stage");
         record_case_notes(notes, strategy, problem_size, group_count_x, rounded_from_max, correctness_pass,
                           dispatch_ok);
+        profile.append_notes(notes);
+        if (runner.profile_run() > 0 && upload_ok && readback_ok) {
+            append_note(notes, "upload_gpu_ns=" + std::to_string(std::llround(upload_ms * 1.0e6)));
+            append_note(notes, "readback_gpu_ns=" + std::to_string(std::llround(readback_ms * 1.0e6)));
+        }
 
         if (verbose_progress) {
             std::cout << "[" << kExperimentId << "] timed " << (iteration + 1) << "/" << runner.timed_iterations()
@@ -578,7 +595,11 @@ ParallelReductionExperimentOutput run_parallel_reduction_experiment(VulkanContex
     }
 
     for (const uint32_t problem_size : problem_sizes) {
-        for (std::size_t index = 0; index < kVariantDescriptors.size(); ++index) {
+        if (runner.profile_run() > 0 && problem_size != problem_sizes.back()) {
+            continue;
+        }
+        for (std::size_t order = 0; order < kVariantDescriptors.size(); ++order) {
+            const auto index = runner.profile_reversed() ? kVariantDescriptors.size() - 1U - order : order;
             const auto& descriptor = kVariantDescriptors[index];
             const bool rounded_from_max = static_cast<uint64_t>(problem_size) != max_supported_elements;
             if (!run_case(context, runner, buffers, pipeline_resources[index], descriptor.strategy, problem_size,

@@ -46,8 +46,9 @@ int main(int argc, char** argv) noexcept {
             return 1;
         }
 
-        BenchmarkRunner runner(
-            {.warmup_iterations = options.warmup_iterations, .timed_iterations = options.timed_iterations});
+        BenchmarkRunner runner({.warmup_iterations = options.warmup_iterations,
+                                .timed_iterations = options.timed_iterations,
+                                .profile_run = options.profile_run});
         std::vector<BenchmarkResult> results;
         std::vector<BenchmarkMeasurementRow> rows;
         VkPhysicalDeviceProperties device_properties{};
@@ -56,6 +57,14 @@ int main(int argc, char** argv) noexcept {
         std::vector<const ExperimentDescriptor*> selection;
         std::map<std::string, uint64_t> scratch_bytes;
         for (const std::string& experiment_id : options.selected_experiment_ids) {
+            if (options.profile_run > 0) {
+                const auto number = experiment_id.substr(0, 2);
+                if (number != "21" && number != "22" && number != "23" && number != "33" && number != "34" &&
+                    (number < "49" || number > "55")) {
+                    std::cerr << "--profile-run supports only experiments 21-23, 33-34 and 49-55.\n";
+                    return 1;
+                }
+            }
             const ExperimentDescriptor* descriptor = find_experiment_descriptor(experiment_id);
             if (descriptor == nullptr) {
                 std::cerr << "Unknown experiment id selected after parsing: " << experiment_id << "\n";
@@ -112,7 +121,7 @@ int main(int argc, char** argv) noexcept {
             rows.insert(rows.end(), run_output.rows.begin(), run_output.rows.end());
         }
 
-        const BenchmarkExportMetadata metadata{
+        BenchmarkExportMetadata metadata{
             .gpu_name = context.selected_device_name(),
             .vulkan_api_version = format_vulkan_version(context.selected_device_api_version()),
             .driver_version = std::to_string(context.selected_device_driver_version()),
@@ -127,6 +136,9 @@ int main(int argc, char** argv) noexcept {
             .scratch_bytes_by_experiment = std::move(scratch_bytes),
         };
 
+        if (options.profile_run > 0) {
+            metadata.measurement_revision = "algorithm-phase-profile-v1";
+        }
         context.shutdown();
 
         JsonExporter::write_benchmark_results(results, rows, metadata, options.output_path);

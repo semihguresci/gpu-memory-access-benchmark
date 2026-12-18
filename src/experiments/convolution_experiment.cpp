@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <iostream>
 #include <string>
@@ -97,12 +98,16 @@ void configure_staging(Case& workload, ImageSize size, Staging staging) {
 
 } // namespace
 
-bool convolution(uint64_t scratch_bytes, const Measure& measure) {
+bool convolution(WorkloadConfig config, const Measure& measure) {
     bool measured = false;
-    for (const auto size : kImages) {
+    for (std::size_t index = 0; index < kImages.size(); ++index) {
+        const auto size = kImages[config.profile ? kImages.size() - 1U - index : index];
         const uint32_t pixels = size.width * size.height;
         // Input, output, a reusable staging buffer and two unused single-word bindings.
-        if (((3ULL * pixels) + 2) * sizeof(float) > scratch_bytes) {
+        if (((3ULL * pixels) + 2) * sizeof(float) > config.scratch_bytes) {
+            if (config.profile) {
+                continue;
+            }
             break;
         }
 
@@ -112,13 +117,16 @@ bool convolution(uint64_t scratch_bytes, const Measure& measure) {
         workload.flops = 2ULL * kTaps * pixels;
         workload.input_a = make_image(pixels);
         workload.expected = convolve(workload.input_a, size);
-        for (const auto staging : kVariants) {
+        for (const auto staging : config.order(kVariants)) {
             configure_staging(workload, size, staging);
             if (!measure(workload)) {
                 return false;
             }
         }
         measured = true;
+        if (config.profile) {
+            break;
+        }
     }
     if (!measured) {
         std::cerr << "Convolution requires space for at least a 128x128 image, output and staging.\n";

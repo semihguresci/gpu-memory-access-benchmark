@@ -5,7 +5,7 @@
 
 namespace Algorithm {
 
-bool convolution(uint64_t scratch_bytes, const Measure& measure);
+bool convolution(WorkloadConfig config, const Measure& measure);
 
 } // namespace Algorithm
 

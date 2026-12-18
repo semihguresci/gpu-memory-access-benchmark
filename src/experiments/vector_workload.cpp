@@ -1,6 +1,7 @@
 #include "experiments/vector_workload.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstdint>
 #include <iostream>
@@ -48,12 +49,12 @@ Case make_vector_case(uint32_t count) {
     return workload;
 }
 
-bool measure_vector_widths(const Measure& measure, Case& workload, const std::string& shader_prefix,
-                           const std::string& variant_suffix, uint32_t steps) {
+bool measure_vector_widths(WorkloadConfig config, const Measure& measure, Case& workload,
+                           const std::string& shader_prefix, const std::string& variant_suffix, uint32_t steps) {
     constexpr uint32_t kLocalSize = 256U;
     const std::string notes = workload.notes;
     workload.baseline = "scalar" + variant_suffix;
-    for (const uint32_t width : {1U, 4U}) {
+    for (const uint32_t width : config.order(std::array{1U, 4U})) {
         const std::string name = width == 1U ? "scalar" : "vec4";
         const uint32_t invocations = workload.problem_size / width;
         workload.variant = name + variant_suffix;

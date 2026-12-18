@@ -92,14 +92,18 @@ void configure_staging(Case& workload, Shape shape, Staging staging) {
 
 } // namespace
 
-bool matrix_multiplication(uint64_t scratch_bytes, const Measure& measure) {
+bool matrix_multiplication(WorkloadConfig config, const Measure& measure) {
     bool measured = false;
-    for (const auto shape : kShapes) {
+    for (std::size_t index = 0; index < kShapes.size(); ++index) {
+        const auto shape = kShapes[config.profile ? kShapes.size() - 1U - index : index];
         const uint32_t a_count = shape.rows * kDepth;
         const uint32_t b_count = kDepth * shape.columns;
         const uint32_t outputs = shape.rows * shape.columns;
         const uint64_t required_words = a_count + b_count + outputs + 1U + std::max({a_count, b_count, outputs});
-        if (required_words * sizeof(float) > scratch_bytes) {
+        if (required_words * sizeof(float) > config.scratch_bytes) {
+            if (config.profile) {
+                continue;
+            }
             break;
         }
 
@@ -110,13 +114,16 @@ bool matrix_multiplication(uint64_t scratch_bytes, const Measure& measure) {
         workload.input_a = make_matrix(a_count, 0x659ECFD1U);
         workload.input_b = make_matrix(b_count, 0x35B24A87U);
         workload.expected = multiply(workload.input_a, workload.input_b, shape);
-        for (const auto staging : kVariants) {
+        for (const auto staging : config.order(kVariants)) {
             configure_staging(workload, shape, staging);
             if (!measure(workload)) {
                 return false;
             }
         }
         measured = true;
+        if (config.profile) {
+            break;
+        }
     }
     if (!measured) {
         std::cerr << "Matrix multiplication requires space for at least 64x128 times 128x64 and staging.\n";

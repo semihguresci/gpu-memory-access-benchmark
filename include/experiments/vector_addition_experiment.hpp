@@ -5,7 +5,7 @@
 
 namespace Algorithm {
 
-bool vector_addition(uint64_t scratch_bytes, const Measure& measure);
+bool vector_addition(WorkloadConfig config, const Measure& measure);
 
 } // namespace Algorithm
 

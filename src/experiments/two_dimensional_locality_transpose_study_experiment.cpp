@@ -2,6 +2,7 @@
 
 #include "utils/buffer_utils.hpp"
 #include "utils/experiment_metrics.hpp"
+#include "utils/iteration_profile.hpp"
 #include "utils/vulkan_compute_utils.hpp"
 #include "vulkan_context.hpp"
 
@@ -359,24 +360,33 @@ bool run_case(VulkanContext& context, const BenchmarkRunner& runner, const Buffe
                       << ", dispatch_ms=" << dispatch_ms
                       << ", correctness=" << ((dispatch_ok && data_ok) ? "pass" : "fail") << "\n";
         }
+        if (runner.profile_run() > 0 && !data_ok) {
+            std::cerr << "[" << kExperimentId << "] Warmup failed for " << descriptor.variant_name << "\n";
+            return false;
+        }
     }
 
     for (int iteration = 0; iteration < runner.timed_iterations(); ++iteration) {
+        IterationProfile profile(runner.profile_run());
         const auto start = std::chrono::high_resolution_clock::now();
         fill_output_values(output_values, element_count);
+        profile.mark_prepare();
         const double dispatch_ms = run_dispatch(context, pipeline_resources, matrix_dim);
         const auto end = std::chrono::high_resolution_clock::now();
+        profile.mark_dispatch();
         const std::chrono::duration<double, std::milli> end_to_end_ms = end - start;
 
         const bool dispatch_ok = std::isfinite(dispatch_ms);
         const bool correctness_pass = dispatch_ok && validate_input_values(input_values, element_count) &&
                                       validate_output_values(output_values, reference_values);
+        profile.mark_validation();
         output.all_points_correct = output.all_points_correct && correctness_pass;
         dispatch_samples.push_back(dispatch_ms);
 
         std::string notes;
         append_note(notes, "gpu_time_scope=kernel_work_and_host_visibility_dependency");
         record_case_notes(notes, descriptor, matrix_dim, correctness_pass, dispatch_ok, scratch_size_bytes);
+        profile.append_notes(notes);
 
         output.rows.push_back(BenchmarkMeasurementRow{
             .experiment_id = kExperimentId,
@@ -477,7 +487,8 @@ TwoDimensionalLocalityTransposeStudyExperimentOutput run_two_dimensional_localit
         }
     }
 
-    for (std::size_t index = 0; index < kVariantDescriptors.size(); ++index) {
+    for (std::size_t order = 0; order < kVariantDescriptors.size(); ++order) {
+        const auto index = runner.profile_reversed() ? kVariantDescriptors.size() - 1U - order : order;
         if (!run_case(context, runner, buffers, pipeline_resources[index], kVariantDescriptors[index], matrix_dim,
                       output, config.verbose_progress, config.scratch_size_bytes)) {
             output.all_points_correct = false;

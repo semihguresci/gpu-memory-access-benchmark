@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cstdint>
 #include <iostream>
 #include <numeric>
@@ -70,7 +71,28 @@ Words build_csr_and_reference(uint32_t rows, const Words& rhs, Case& test_case) 
     return logical_columns;
 }
 
-bool measure_matrix(uint32_t rows, const Measure& measure) {
+void repack_matrix(const Case& source, const Words& scattered, uint32_t rows, uint32_t block_rows, Words& csr,
+                   Words& dense, Words& remap) {
+    const Words placement = row_placement(rows, block_rows);
+    for (uint32_t row = 0; row < rows; ++row) {
+        const uint32_t from = scattered[row];
+        const uint32_t to = placement[row];
+        remap[from] = to;
+        const auto src = static_cast<Words::size_type>(from) * kColumns;
+        const auto dst = static_cast<Words::size_type>(to) * kColumns;
+        std::copy_n(source.input_b.data() + src, kColumns, dense.data() + dst);
+    }
+    // Keep offsets and weights unchanged. Remap the physical column in
+    // every (column, weight) pair using only the actual scattered input.
+    std::copy_n(source.input_a.begin(), rows + 1U, csr.begin());
+    for (uint32_t entry = 0; entry < source.input_a[rows]; ++entry) {
+        const uint32_t pos = rows + 1U + (2U * entry);
+        csr[pos] = remap[source.input_a[pos]];
+        csr[pos + 1U] = source.input_a[pos + 1U];
+    }
+}
+
+bool measure_matrix(uint32_t rows, WorkloadConfig config, const Measure& measure) {
     const uint32_t nnz = rows * kAverageNnz;
     const uint32_t elements = rows * kColumns;
     Case test_case{};
@@ -93,14 +115,7 @@ bool measure_matrix(uint32_t rows, const Measure& measure) {
     test_case.expected.reserve(elements);
     const Words logical_columns = build_csr_and_reference(rows, rhs, test_case);
     test_case.input_b.resize(elements);
-    struct Layout {
-        const char* name;
-        uint32_t block_rows;
-    };
-    for (const auto& layout :
-         {Layout{.name = "scattered_rows", .block_rows = 1}, Layout{.name = "blocked_rows", .block_rows = 16},
-          Layout{.name = "local_rows", .block_rows = rows}}) {
-        const Words placement = row_placement(rows, layout.block_rows);
+    const auto pack_initial = [&](const Words& placement) {
         for (uint32_t entry = 0; entry < nnz; ++entry) {
             test_case.input_a[rows + 1U + (2U * entry)] = placement[logical_columns[entry]];
         }
@@ -110,13 +125,53 @@ bool measure_matrix(uint32_t rows, const Measure& measure) {
                 test_case.input_b[(placement[row] * kColumns) + feature] = std::bit_cast<uint32_t>(value);
             }
         }
+    };
+
+    Words scattered;
+    Words remap;
+    Words csr;
+    Words dense;
+    if (config.profile) {
+        scattered = row_placement(rows, 1U);
+        pack_initial(scattered);
+        remap.resize(rows);
+        csr.resize(test_case.input_a.size());
+        dense.resize(elements);
+    }
+    struct Layout {
+        const char* name;
+        uint32_t block_rows;
+    };
+    const std::array layouts{Layout{.name = "scattered_rows", .block_rows = 1},
+                             Layout{.name = "blocked_rows", .block_rows = 16},
+                             Layout{.name = "local_rows", .block_rows = rows}};
+    for (const auto& layout : config.order(layouts)) {
+        test_case.layout_prepare_ns = 0;
+        const bool convert = config.profile && layout.block_rows != 1U;
+        if (!config.profile) {
+            pack_initial(row_placement(rows, layout.block_rows));
+        } else if (convert) {
+            // Include target permutation construction (including its temporary
+            // allocations), CSR remapping and dense row copies into preallocated storage.
+            const auto start = std::chrono::steady_clock::now();
+            repack_matrix(test_case, scattered, rows, layout.block_rows, csr, dense, remap);
+            test_case.layout_prepare_ns =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+            test_case.input_a.swap(csr);
+            test_case.input_b.swap(dense);
+        }
         test_case.variant = layout.name;
         test_case.notes = "rows=" + std::to_string(rows) + ";inner=" + std::to_string(rows) +
                           ";columns=" + std::to_string(kColumns) + ";nnz=" + std::to_string(nnz) +
                           ";rhs_block_rows=" + std::to_string(layout.block_rows) +
-                          ";shuffle_seed=" + std::to_string(kShuffleSeed) + ";layout_build=excluded";
+                          ";shuffle_seed=" + std::to_string(kShuffleSeed) +
+                          (config.profile ? ";layout_build=from_scattered" : ";layout_build=excluded");
         if (!measure(test_case)) {
             return false;
+        }
+        if (convert) {
+            test_case.input_a.swap(csr);
+            test_case.input_b.swap(dense);
         }
     }
     return true;
@@ -124,21 +179,21 @@ bool measure_matrix(uint32_t rows, const Measure& measure) {
 
 } // namespace
 
-bool sparse_matrix_multiplication(uint64_t scratch_bytes, const Measure& measure) {
-    if (scratch_bytes < required_bytes(kMinRows)) {
+bool sparse_matrix_multiplication(WorkloadConfig config, const Measure& measure) {
+    if (config.scratch_bytes < required_bytes(kMinRows)) {
         std::cerr << "Sparse matrix multiplication needs at least " << required_bytes(kMinRows) << " scratch bytes.\n";
         return false;
     }
     uint32_t rows = kMinRows;
-    while (rows < kMaxRows && required_bytes(2U * rows) <= scratch_bytes) {
+    while (rows < kMaxRows && required_bytes(2U * rows) <= config.scratch_bytes) {
         rows *= 2U;
     }
     for (const uint32_t smaller : {4096U, 32768U, 131072U}) {
-        if (smaller < rows && !measure_matrix(smaller, measure)) {
+        if (!config.profile && smaller < rows && !measure_matrix(smaller, config, measure)) {
             return false;
         }
     }
-    return measure_matrix(rows, measure);
+    return measure_matrix(rows, config, measure);
 }
 
 } // namespace Algorithm

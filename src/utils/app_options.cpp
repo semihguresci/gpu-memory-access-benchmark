@@ -172,6 +172,10 @@ AppOptions ArgumentParser::parse(int argc, char** argv, const std::vector<std::s
     app.add_option("--experiment", options.experiment, build_experiment_option_help(available_experiment_ids));
     app.add_option("--iterations", options.timed_iterations, "Timed iterations")->check(CLI::PositiveNumber);
     app.add_option("--warmup", options.warmup_iterations, "Warmup iterations")->check(CLI::NonNegativeNumber);
+    app.add_option("--profile-run", options.profile_run,
+                   "Profile the largest workload of an algorithm study. Use a positive run number. Even runs reverse "
+                   "variant order.")
+        ->check(CLI::PositiveNumber);
     app.add_flag("--verbose-progress", options.verbose_progress,
                  "Enable verbose per-stage progress logs during experiment execution");
     const auto* size_option = app.add_option(

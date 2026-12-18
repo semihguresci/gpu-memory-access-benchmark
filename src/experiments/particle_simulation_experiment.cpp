@@ -1,7 +1,9 @@
 #include "experiments/particle_simulation_experiment.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
+#include <chrono>
 #include <cstdint>
 #include <iostream>
 #include <numeric>
@@ -14,7 +16,8 @@ namespace {
 
 constexpr uint32_t kLocalSize = 128;
 constexpr uint32_t kMinSide = 8;
-constexpr uint32_t kMaxSide = 512;
+// At 1024 cells per side the grid uses 32768 workgroups and a 64 MiB state buffer.
+constexpr uint32_t kMaxSide = 1024;
 constexpr uint32_t kAverageOccupancy = 4;
 constexpr uint32_t kShuffleSeed = 5401;
 constexpr int32_t kPositionScale = 8;
@@ -104,6 +107,8 @@ void build_reference(uint32_t side, std::vector<Particle> state, Case& test_case
     test_case.expected.reserve(state.size() * 4U);
     for (const auto& particle : state) {
         constexpr int32_t kRescale = kVelocityScale / kPositionScale;
+        // Near the far edge of a 1024-cell grid the final sum can exceed 2^24
+        // scaled units. Convert the exact sum once to match the FP32 addition.
         test_case.expected.push_back(float_word((particle.x * kRescale) + particle.vx, kVelocityScale));
         test_case.expected.push_back(float_word((particle.y * kRescale) + particle.vy, kVelocityScale));
         test_case.expected.push_back(float_word(particle.vx, kVelocityScale));
@@ -129,7 +134,40 @@ Words permutation(uint32_t count) {
     return indices;
 }
 
-bool measure_grid(uint32_t side, const Measure& measure) {
+enum class Placement : uint8_t { kScattered, kGrouped, kSpatial };
+
+void make_placement(Placement layout, uint32_t cells, const Words& offsets, Words& placement) {
+    if (layout == Placement::kScattered) {
+        placement = permutation(cells * kAverageOccupancy);
+    } else if (layout == Placement::kGrouped) {
+        uint32_t next = 0;
+        for (const uint32_t cell : permutation(cells)) {
+            for (uint32_t i = offsets[cell]; i < offsets[cell + 1U]; ++i) {
+                placement[i] = next++;
+            }
+        }
+    } else {
+        std::iota(placement.begin(), placement.end(), 0U);
+    }
+}
+
+void repack_particles(const Case& source, const Words& placement, uint32_t cells, Words& state, Words& index) {
+    const uint32_t count = source.problem_size;
+    std::copy_n(source.input_b.begin(), cells + 1U, index.begin());
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t from = source.input_b[cells + 1U + i];
+        const uint32_t to = placement[i];
+        index[cells + 1U + i] = to;
+        for (const uint32_t offset : {0U, count}) {
+            const uint32_t src = 2U * (offset + from);
+            const uint32_t dst = 2U * (offset + to);
+            state[dst] = source.input_a[src];
+            state[dst + 1U] = source.input_a[src + 1U];
+        }
+    }
+}
+
+bool measure_grid(uint32_t side, WorkloadConfig config, const Measure& measure) {
     const uint32_t cells = side * side;
     const uint32_t count = cells * kAverageOccupancy;
     Case test_case{};
@@ -144,8 +182,9 @@ bool measure_grid(uint32_t side, const Measure& measure) {
     const auto particles = build_grid(side, test_case.input_b);
     build_reference(side, particles, test_case);
 
-    auto measure_placement = [&](const char* variant, const Words& placement) {
-        test_case.variant = variant;
+    Words placement;
+    const auto pack_initial = [&](Placement layout) {
+        make_placement(layout, cells, test_case.input_b, placement);
         for (uint32_t i = 0; i < count; ++i) {
             const auto& particle = particles[i];
             const uint32_t slot = placement[i];
@@ -157,43 +196,70 @@ bool measure_grid(uint32_t side, const Measure& measure) {
             test_case.input_a[velocity] = float_word(particle.vx, kVelocityScale);
             test_case.input_a[velocity + 1U] = float_word(particle.vy, kVelocityScale);
         }
-        return measure(test_case);
     };
 
-    Words placement = permutation(count);
-    if (!measure_placement("scattered_particles", placement)) {
-        return false;
+    Words state;
+    Words index;
+    if (config.profile) {
+        pack_initial(Placement::kScattered);
+        state.resize(test_case.input_a.size());
+        index.resize(test_case.input_b.size());
+    } else if (config.reversed) {
+        placement.resize(count);
     }
-    uint32_t next = 0;
-    for (const uint32_t cell : permutation(cells)) {
-        for (uint32_t i = test_case.input_b[cell]; i < test_case.input_b[cell + 1U]; ++i) {
-            placement[i] = next++;
+    struct Layout {
+        const char* name;
+        Placement kind;
+    };
+    constexpr std::array kLayouts{Layout{.name = "scattered_particles", .kind = Placement::kScattered},
+                                  Layout{.name = "grouped_cells", .kind = Placement::kGrouped},
+                                  Layout{.name = "spatial_order", .kind = Placement::kSpatial}};
+    for (const auto& layout : config.order(kLayouts)) {
+        test_case.variant = layout.name;
+        test_case.layout_prepare_ns = 0;
+        const bool convert = config.profile && layout.kind != Placement::kScattered;
+        if (!config.profile) {
+            pack_initial(layout.kind);
+        } else if (convert) {
+            // The input grid and output arrays already exist. Include the temporary
+            // cell permutation for grouped cells and the full physical state copy.
+            const auto start = std::chrono::steady_clock::now();
+            make_placement(layout.kind, cells, test_case.input_b, placement);
+            repack_particles(test_case, placement, cells, state, index);
+            test_case.layout_prepare_ns =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+            test_case.input_a.swap(state);
+            test_case.input_b.swap(index);
+        }
+        if (!measure(test_case)) {
+            return false;
+        }
+        if (convert) {
+            // Restore the exact same scattered source, independent of variant order.
+            test_case.input_a.swap(state);
+            test_case.input_b.swap(index);
         }
     }
-    if (!measure_placement("grouped_cells", placement)) {
-        return false;
-    }
-    std::iota(placement.begin(), placement.end(), 0U);
-    return measure_placement("spatial_order", placement);
+    return true;
 }
 
 } // namespace
 
-bool particle_simulation(uint64_t scratch_bytes, const Measure& measure) {
-    if (scratch_bytes < required_bytes(kMinSide)) {
+bool particle_simulation(WorkloadConfig config, const Measure& measure) {
+    if (config.scratch_bytes < required_bytes(kMinSide)) {
         std::cerr << "Particle simulation needs at least " << required_bytes(kMinSide) << " scratch bytes.\n";
         return false;
     }
     uint32_t side = kMinSide;
-    while (side < kMaxSide && required_bytes(2U * side) <= scratch_bytes) {
+    while (side < kMaxSide && required_bytes(2U * side) <= config.scratch_bytes) {
         side *= 2U;
     }
-    for (const uint32_t smaller : {32U, 128U, 256U}) {
-        if (smaller < side && !measure_grid(smaller, measure)) {
+    for (const uint32_t smaller : {32U, 128U, 256U, 512U}) {
+        if (!config.profile && smaller < side && !measure_grid(smaller, config, measure)) {
             return false;
         }
     }
-    return measure_grid(side, measure);
+    return measure_grid(side, config, measure);
 }
 
 } // namespace Algorithm

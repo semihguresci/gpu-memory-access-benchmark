@@ -28,7 +28,7 @@ using Cases = std::map<std::string, Case>;
 
 Cases collect(Experiment generate, uint64_t budget, uint32_t problem_size = 0) {
     Cases cases;
-    EXPECT_TRUE(generate(budget, [&](const Case& workload) {
+    EXPECT_TRUE(generate({.scratch_bytes = budget}, [&](const Case& workload) {
         if (problem_size == 0 || problem_size == workload.problem_size) {
             EXPECT_TRUE(cases.emplace(workload.variant, workload).second);
         }
@@ -75,13 +75,13 @@ TEST(AlgorithmCaseTests, EnforcesMinimumBudgetsAndStopsOnFirstFailure) {
             ++calls;
             return false;
         };
-        EXPECT_FALSE(study.generate(study.minimum - 1, abort_measurement));
+        EXPECT_FALSE(study.generate({.scratch_bytes = study.minimum - 1}, abort_measurement));
         EXPECT_EQ(calls, 0U);
-        EXPECT_FALSE(study.generate(study.minimum, abort_measurement));
+        EXPECT_FALSE(study.generate({.scratch_bytes = study.minimum}, abort_measurement));
         EXPECT_EQ(calls, 1U);
 
         calls = 0;
-        EXPECT_TRUE(study.generate(study.minimum, [&](const Case& workload) {
+        EXPECT_TRUE(study.generate({.scratch_bytes = study.minimum}, [&](const Case& workload) {
             ++calls;
             const auto a = std::max<std::size_t>(1, workload.input_a.size());
             const auto b = std::max<std::size_t>(1, workload.input_b.size());
@@ -92,6 +92,64 @@ TEST(AlgorithmCaseTests, EnforcesMinimumBudgetsAndStopsOnFirstFailure) {
             return true;
         }));
         EXPECT_EQ(calls, study.variants);
+    }
+}
+
+TEST(AlgorithmCaseTests, ProfilingOnlyReordersTheLargestCasesAndChargesActualConversions) {
+    constexpr uint64_t kBudget = 1024ULL * 1024ULL;
+    for (const auto generate : {Algorithm::vector_addition, Algorithm::saxpy, Algorithm::matrix_multiplication,
+                                Algorithm::convolution, Algorithm::sparse_matrix_multiplication,
+                                Algorithm::particle_simulation, Algorithm::neural_network_inference}) {
+        std::vector<Case> normal;
+        ASSERT_TRUE(generate({.scratch_bytes = kBudget}, [&](const Case& workload) {
+            normal.push_back(workload);
+            return true;
+        }));
+        ASSERT_FALSE(normal.empty());
+        const auto largest = std::ranges::max_element(normal, {}, &Case::problem_size)->problem_size;
+        std::erase_if(normal, [largest](const Case& workload) {
+            return workload.problem_size != largest;
+        });
+        SCOPED_TRACE(normal.front().variant);
+
+        for (const bool reversed : {false, true}) {
+            SCOPED_TRACE(reversed);
+            std::vector<Case> profile;
+            ASSERT_TRUE(
+                generate({.scratch_bytes = kBudget, .profile = true, .reversed = reversed}, [&](const Case& workload) {
+                    profile.push_back(workload);
+                    return true;
+                }));
+            ASSERT_EQ(profile.size(), normal.size());
+            int64_t packing_ns = 0;
+            for (std::size_t i = 0; i < profile.size(); ++i) {
+                const auto& actual = profile[i];
+                const auto& reference = normal[reversed ? normal.size() - 1U - i : i];
+                SCOPED_TRACE(reference.variant);
+                EXPECT_EQ(actual.variant, reference.variant);
+                EXPECT_EQ(actual.baseline, reference.baseline);
+                EXPECT_EQ(actual.problem_size, largest);
+                EXPECT_EQ(actual.input_a, reference.input_a);
+                EXPECT_EQ(actual.input_b, reference.input_b);
+                EXPECT_EQ(actual.expected, reference.expected);
+                EXPECT_EQ(actual.estimated_bytes, reference.estimated_bytes);
+                EXPECT_EQ(actual.flops, reference.flops);
+                const bool repacked =
+                    generate == Algorithm::sparse_matrix_multiplication || generate == Algorithm::particle_simulation;
+                if (actual.variant.starts_with("fp16_")) {
+                    // Both activation paths reuse the same single weight conversion.
+                    EXPECT_GT(actual.layout_prepare_ns, 0);
+                    if (packing_ns != 0) {
+                        EXPECT_EQ(actual.layout_prepare_ns, packing_ns);
+                    }
+                    packing_ns = actual.layout_prepare_ns;
+                } else if (repacked && actual.variant != actual.baseline) {
+                    EXPECT_GT(actual.layout_prepare_ns, 0);
+                } else {
+                    EXPECT_EQ(actual.layout_prepare_ns, 0);
+                }
+            }
+        }
     }
 }
 

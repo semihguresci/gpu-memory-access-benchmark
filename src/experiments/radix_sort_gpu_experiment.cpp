@@ -2,6 +2,7 @@
 
 #include "utils/buffer_utils.hpp"
 #include "utils/experiment_metrics.hpp"
+#include "utils/iteration_profile.hpp"
 #include "utils/vulkan_compute_utils.hpp"
 #include "vulkan_context.hpp"
 
@@ -628,26 +629,36 @@ bool run_case(VulkanContext& context, const BenchmarkRunner& runner, const Buffe
     for (int warmup = 0; warmup < runner.warmup_iterations(); ++warmup) {
         fill_keys(keys_ptr, element_count);
         const double ms = run_sort(context, pipelines, variant, element_count, num_blocks);
-        if (verbose_progress) {
+        if (verbose_progress || runner.profile_run() > 0) {
             const bool dispatch_ok = std::isfinite(ms);
             const bool correct =
                 dispatch_ok && validate_sort_result(buffers, element_count, variant.num_passes, reference_sorted);
-            std::cout << "[" << kExperimentId << "] warmup " << (warmup + 1) << "/" << runner.warmup_iterations()
-                      << " variant=" << variant.variant_name << " n=" << element_count << " ms=" << ms
-                      << " correct=" << (correct ? "pass" : "fail") << "\n";
+            if (verbose_progress) {
+                std::cout << "[" << kExperimentId << "] warmup " << (warmup + 1) << "/" << runner.warmup_iterations()
+                          << " variant=" << variant.variant_name << " n=" << element_count << " ms=" << ms
+                          << " correct=" << (correct ? "pass" : "fail") << "\n";
+            }
+            if (runner.profile_run() > 0 && !correct) {
+                std::cerr << "[" << kExperimentId << "] Warmup failed for " << variant.variant_name << "\n";
+                return false;
+            }
         }
     }
 
     for (int iteration = 0; iteration < runner.timed_iterations(); ++iteration) {
+        IterationProfile profile(runner.profile_run());
         fill_keys(keys_ptr, element_count);
+        profile.mark_prepare();
         const auto start = std::chrono::high_resolution_clock::now();
         const double dispatch_ms = run_sort(context, pipelines, variant, element_count, num_blocks);
         const auto end = std::chrono::high_resolution_clock::now();
+        profile.mark_dispatch();
         const std::chrono::duration<double, std::milli> e2e_ms = end - start;
 
         const bool dispatch_ok = std::isfinite(dispatch_ms);
         const bool correctness_pass =
             dispatch_ok && validate_sort_result(buffers, element_count, variant.num_passes, reference_sorted);
+        profile.mark_validation();
         output.all_points_correct = output.all_points_correct && correctness_pass;
         dispatch_samples.push_back(dispatch_ms);
 
@@ -655,6 +666,7 @@ bool run_case(VulkanContext& context, const BenchmarkRunner& runner, const Buffe
         append_note(notes, "gpu_time_scope=kernel_work_and_host_visibility_dependency");
         record_case_notes(notes, variant, element_count, num_blocks, key_only_bytes_per_sort,
                           estimated_global_bytes_per_sort, correctness_pass, dispatch_ok);
+        profile.append_notes(notes);
 
         output.rows.push_back(BenchmarkMeasurementRow{
             .experiment_id = kExperimentId,
@@ -765,8 +777,15 @@ RadixSortGpuExperimentOutput run_radix_sort_gpu_experiment(VulkanContext& contex
         return output;
     }
 
+    auto variants = kVariantDescriptors;
+    if (runner.profile_reversed()) {
+        std::ranges::reverse(variants);
+    }
     for (const uint32_t problem_size : problem_sizes) {
-        for (const VariantDescriptor& variant : kVariantDescriptors) {
+        if (runner.profile_run() > 0 && problem_size != max_problem_size) {
+            continue;
+        }
+        for (const VariantDescriptor& variant : variants) {
             if (!run_case(context, runner, buffers, pipelines, variant, problem_size, output,
                           config.verbose_progress)) {
                 output.all_points_correct = false;

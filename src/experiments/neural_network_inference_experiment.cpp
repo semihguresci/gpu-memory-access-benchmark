@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
@@ -79,20 +80,29 @@ Dispatch make_pass(const std::string& shader, uint32_t count, bool output_layer,
             .constants = {count, output_layer ? 1U : 0U, fused ? 1U : 0U}};
 }
 
-bool measure_inference(uint32_t batch, const Measure& measure) {
+bool measure_inference(WorkloadConfig config, uint32_t batch, const Measure& measure) {
     Case workload;
     workload.problem_size = batch;
     workload.workspace_words = batch * kWidth;
     workload.flops = 2ULL * kWeights * batch;
     prepare_inference(workload);
 
-    for (const bool packed : {false, true}) {
+    // Keep an unmodified source for the reversed profile run. Packing is one
+    // in-place conversion of the weight array, shared by both ReLU choices.
+    const Words original = config.reversed ? workload.input_b : Words{};
+    for (const bool packed : config.order(std::array{false, true})) {
+        workload.layout_prepare_ns = 0;
         if (packed) {
+            const auto start = std::chrono::steady_clock::now();
             pack_weights(workload.input_b);
+            workload.layout_prepare_ns =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+        } else if (config.reversed) {
+            workload.input_b = original;
         }
         const std::string precision = packed ? "fp16" : "fp32";
         const std::string shader = "55_dense_" + precision + ".comp";
-        for (const bool fused : {false, true}) {
+        for (const bool fused : config.order(std::array{false, true})) {
             workload.variant = precision + (fused ? "_fused" : "_split");
             workload.baseline = fused ? precision + "_split" : "fp32_split";
             workload.notes = "batch=" + std::to_string(batch) +
@@ -120,7 +130,8 @@ bool measure_inference(uint32_t batch, const Measure& measure) {
 
 } // namespace
 
-bool neural_network_inference(uint64_t scratch_bytes, const Measure& measure) {
+bool neural_network_inference(WorkloadConfig config, const Measure& measure) {
+    const auto scratch_bytes = config.scratch_bytes;
     if (scratch_bytes < 65536U) {
         std::cerr << "Neural network inference requires at least 65536 scratch bytes.\n";
         return false;
@@ -133,11 +144,11 @@ bool neural_network_inference(uint64_t scratch_bytes, const Measure& measure) {
     const auto largest = static_cast<uint32_t>(std::min(capacity, kMaxBatch));
     // Retain the 4 MiB and 32 MiB cases when the budget admits a larger batch.
     for (const uint32_t batch : {9348U, 74884U}) {
-        if (batch < largest && !measure_inference(batch, measure)) {
+        if (!config.profile && batch < largest && !measure_inference(config, batch, measure)) {
             return false;
         }
     }
-    return measure_inference(largest, measure);
+    return measure_inference(config, largest, measure);
 }
 
 } // namespace Algorithm

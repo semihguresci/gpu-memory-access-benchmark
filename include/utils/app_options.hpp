@@ -14,6 +14,7 @@ struct AppOptions {
     std::vector<std::string> selected_experiment_ids;
     int timed_iterations = 20;
     int warmup_iterations = 5;
+    int profile_run = 0;
     bool verbose_progress = false;
     // Zero until the runner resolves the experiment default when --size is absent.
     VkDeviceSize scratch_size_bytes = 0;

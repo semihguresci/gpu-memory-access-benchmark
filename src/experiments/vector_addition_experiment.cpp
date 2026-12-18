@@ -7,9 +7,12 @@
 
 namespace Algorithm {
 
-bool vector_addition(uint64_t scratch_bytes, const Measure& measure) {
-    const auto sizes = vector_sizes(scratch_bytes);
+bool vector_addition(WorkloadConfig config, const Measure& measure) {
+    const auto sizes = vector_sizes(config.scratch_bytes);
     for (const uint32_t count : sizes) {
+        if (config.profile && count != sizes.back()) {
+            continue;
+        }
         Case workload = make_vector_case(count);
         workload.flops = count;
         workload.notes = "operation=fp32_add;bytes_per_element=12";
@@ -18,7 +21,7 @@ bool vector_addition(uint64_t scratch_bytes, const Measure& measure) {
             const auto y = std::bit_cast<float>(workload.input_b[i]);
             workload.expected[i] = std::bit_cast<uint32_t>(x + y);
         }
-        if (!measure_vector_widths(measure, workload, "49_vector_add", "", 1U)) {
+        if (!measure_vector_widths(config, measure, workload, "49_vector_add", "", 1U)) {
             return false;
         }
     }

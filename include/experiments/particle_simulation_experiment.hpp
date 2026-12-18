@@ -5,7 +5,7 @@
 
 namespace Algorithm {
 
-bool particle_simulation(uint64_t scratch_bytes, const Measure& measure);
+bool particle_simulation(WorkloadConfig config, const Measure& measure);
 
 } // namespace Algorithm
 

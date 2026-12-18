@@ -1,7 +1,9 @@
 #ifndef GPU_MEMORY_LAYOUT_EXPERIMENTS_ALGORITHM_CASE_HPP
 #define GPU_MEMORY_LAYOUT_EXPERIMENTS_ALGORITHM_CASE_HPP
 
+#include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -31,10 +33,26 @@ struct Case {
     uint32_t workspace_words = 0;
     Words expected;
     std::vector<Dispatch> passes;
+    // One conversion from an existing input layout. Never charge the synthetic
+    // input generator or the CPU oracle to a particular implementation.
+    int64_t layout_prepare_ns = 0;
+};
+
+struct WorkloadConfig {
+    uint64_t scratch_bytes;
+    bool profile = false;
+    bool reversed = false;
+
+    template <typename T, std::size_t N> [[nodiscard]] std::array<T, N> order(std::array<T, N> variants) const {
+        if (reversed) {
+            std::ranges::reverse(variants);
+        }
+        return variants;
+    }
 };
 
 using Measure = std::function<bool(const Case&)>;
-using Experiment = bool (*)(uint64_t scratch_bytes, const Measure& measure);
+using Experiment = bool (*)(WorkloadConfig config, const Measure& measure);
 
 } // namespace Algorithm
 

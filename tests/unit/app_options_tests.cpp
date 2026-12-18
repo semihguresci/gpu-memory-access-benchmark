@@ -74,6 +74,26 @@ TEST(AppOptionsTests, ParsesVerboseProgressFlag) {
     EXPECT_TRUE(options.verbose_progress);
 }
 
+TEST(AppOptionsTests, ProfileRunIsOptInAndPreservesTheRunNumber) {
+    const std::vector<std::string> ids = {"54_particle_simulation"};
+    EXPECT_EQ(TestSupport::parse_app_options({"benchmark", "--experiment", ids.front()}, ids).profile_run, 0);
+    for (const int run : {1, 2, 17}) {
+        const std::vector<std::string> args = {"benchmark", "--experiment", ids.front(), "--profile-run",
+                                               std::to_string(run)};
+        EXPECT_EQ(TestSupport::parse_app_options(args, ids).profile_run, run);
+    }
+}
+
+TEST(AppOptionsTests, RejectsExplicitZeroProfileRun) {
+    EXPECT_DEATH(([] {
+                     const std::vector<std::string> ids = {"54_particle_simulation"};
+                     const std::vector<std::string> args = {"benchmark", "--experiment", ids.front(), "--profile-run",
+                                                            "0"};
+                     static_cast<void>(TestSupport::parse_app_options(args, ids));
+                 }()),
+                 "--profile-run");
+}
+
 TEST(AppOptionsTests, DeviceSelectionDefaultsToEmptyString) {
     const std::vector<std::string> available_experiment_ids = {"01_dispatch_basics"};
     const std::vector<std::string> args = {"gpu_memory_layout_experiments", "--experiment", "01_dispatch_basics"};

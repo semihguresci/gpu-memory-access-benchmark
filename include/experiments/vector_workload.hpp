@@ -11,8 +11,8 @@ namespace Algorithm {
 
 std::vector<uint32_t> vector_sizes(uint64_t scratch_bytes);
 Case make_vector_case(uint32_t count);
-bool measure_vector_widths(const Measure& measure, Case& workload, const std::string& shader_prefix,
-                           const std::string& variant_suffix, uint32_t steps);
+bool measure_vector_widths(WorkloadConfig config, const Measure& measure, Case& workload,
+                           const std::string& shader_prefix, const std::string& variant_suffix, uint32_t steps);
 
 } // namespace Algorithm
 

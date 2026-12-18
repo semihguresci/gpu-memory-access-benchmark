@@ -1,6 +1,12 @@
 # Reproducing the GPU scaling study
 
+The [follow-up guide](profiles.md) covers the separate phase timings, board telemetry, reuse estimates and randomized particle study.
+
 The [article](../gpu_scaling_study.md) compares twelve algorithms on one RTX 2080 SUPER. The [CSV](comparison.csv) contains one row per implementation, including separate rows for histogram distributions, SAXPY recurrence depths and inference configurations.
+
+## Rebuild the article
+
+The Markdown article supplies the text and tables for both offline editions. Run `python docs/gpu_scaling/render_article_html.py` to embed the figures, data and supporting notes in the HTML. The print edition uses the PNGs from `figures.py` and `profile_figures.py`. After generating those figures, run `python docs/gpu_scaling/render_article_pdf.py` with ReportLab installed. Both editions go under `output/`.
 
 ## Read the numbers
 

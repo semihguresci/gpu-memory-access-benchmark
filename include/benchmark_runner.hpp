@@ -32,6 +32,7 @@ struct BenchmarkMeasurementRow {
 struct BenchmarkConfig {
     int warmup_iterations = 5;
     int timed_iterations = 25;
+    int profile_run = 0;
 };
 
 class BenchmarkRunner {
@@ -42,6 +43,8 @@ class BenchmarkRunner {
     BenchmarkResult run_timed(const std::string& name, const std::function<double()>& fn_ms) const;
     [[nodiscard]] int warmup_iterations() const;
     [[nodiscard]] int timed_iterations() const;
+    [[nodiscard]] int profile_run() const;
+    [[nodiscard]] bool profile_reversed() const;
     static BenchmarkResult summarize_samples(const std::string& name, const std::vector<double>& samples);
 
   private:

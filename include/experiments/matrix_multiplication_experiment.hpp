@@ -5,7 +5,7 @@
 
 namespace Algorithm {
 
-bool matrix_multiplication(uint64_t scratch_bytes, const Measure& measure);
+bool matrix_multiplication(WorkloadConfig config, const Measure& measure);
 
 } // namespace Algorithm
 

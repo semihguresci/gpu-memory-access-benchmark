@@ -5,7 +5,7 @@
 
 namespace Algorithm {
 
-bool saxpy(uint64_t scratch_bytes, const Measure& measure);
+bool saxpy(WorkloadConfig config, const Measure& measure);
 
 } // namespace Algorithm
 

@@ -112,6 +112,7 @@ function(configure_gpu_memory_layout_tests)
         src/experiments/particle_simulation_experiment.cpp
         src/experiments/neural_network_inference_experiment.cpp
         src/benchmark_runner.cpp
+        src/utils/iteration_profile.cpp
         src/utils/app_options.cpp
         src/utils/json_exporter.cpp
         src/utils/scalar_type_width_utils.cpp
@@ -143,6 +144,7 @@ function(configure_gpu_memory_layout_tests)
             src/utils/vulkan_compute_utils.cpp
             src/utils/buffer_utils.cpp
             src/benchmark_runner.cpp
+            src/utils/iteration_profile.cpp
             src/experiments/occupancy_modeling_experiment.cpp
             src/experiments/device_local_vs_host_visible_heap_placement_experiment.cpp
             src/experiments/dependent_load_latency_experiment.cpp

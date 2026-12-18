@@ -5,7 +5,7 @@
 
 namespace Algorithm {
 
-bool sparse_matrix_multiplication(uint64_t scratch_bytes, const Measure& measure);
+bool sparse_matrix_multiplication(WorkloadConfig config, const Measure& measure);
 
 } // namespace Algorithm
 

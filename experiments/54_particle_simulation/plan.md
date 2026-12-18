@@ -44,9 +44,10 @@ for rebuilding or updating its index.
 ## Sizes and correctness
 
 For side S, `C = S²` cells contain `N = 4C` particles. The problem size is N.
-Choose the largest power of two S from 8 through 512 that fits the total
-scratch budget. Include each of S = 32, 128 and 256 when it falls below
-that maximum. The cap limits CPU validation work to 1,048,576 particles.
+Choose the largest power of two S from 8 through 1,024 that fits the total
+scratch budget. The ordinary sweep includes each of S = 32, 128, 256 and 512
+when it falls below that maximum. With `--profile-run` only the largest grid
+runs. A 256 MiB budget admits 4,194,304 particles in 32,768 workgroups.
 
 The state, output and reusable staging buffers each hold `4N` words.
 The grid uses `C + 1` offsets and N indices. One unused workspace word
@@ -62,10 +63,13 @@ The CPU visits each unordered pair once, applying equal and opposite
 impulses in integer arithmetic. The GPU computes the two directions
 independently. Positions start on an eighth-unit lattice, so each
 velocity increment is a multiple of 1/8,192. Initial velocities use odd
-multiples of 1/16,384. At most 53 candidates per particle and S ≤ 512
-keep every scaled position and velocity within the exact integer range
-of FP32. Check both coordinates and both velocity components of every
-particle bit for bit after each measured dispatch.
+multiples of 1/16,384. At most 53 candidates per particle keep velocity
+and impulse sums exactly representable. Initial positions are exact too.
+At S = 1,024 an updated position near the far edge can exceed 2²⁴ scaled
+units. The reference converts the exact integer sum to FP32 before dividing
+by the power-of-two scale, matching the shader's final rounded addition.
+Check both coordinates and both velocity components of every particle bit
+for bit after each measured dispatch.
 
 ## Performance model
 

@@ -7,15 +7,16 @@ This repository is a Vulkan compute benchmarking project focused on one question
 
 The project is positioned as results-backed engineering work. It studies layout, coalescing, locality, bandwidth saturation, and shared-memory staging with reproducible Vulkan compute experiments and artifact-driven reports.
 
-## When four times the data takes ten times as long
+## When a 9.9× GPU speedup takes nine uses to pay off
 
-[Read the study](docs/gpu_scaling_study.md) · [PDF](output/pdf/gpu-scaling-study.pdf) · [Download offline HTML](https://github.com/semihguresci/gpu-memory-access-benchmark/raw/refs/heads/main/output/html/gpu-scaling-study.html) · [Comparison CSV](docs/gpu_scaling/comparison.csv)
+[Read the study](docs/gpu_scaling_study.md) · [PDF](output/pdf/gpu-scaling-study.pdf) · [Download offline HTML](https://github.com/semihguresci/gpu-memory-access-benchmark/raw/refs/heads/main/output/html/gpu-scaling-study.html)
 
-Across 12 algorithms on an RTX 2080 SUPER, 36 of 43 variants kept throughput
-within 5% as datasets grew. Quadrupling the particle count exposed a larger
-difference. Scattered particles lost 59.6% of their throughput, while spatially
-ordered particles lost 1.2%. The article compares both sizes on the same
-build and explains how run history can change a benchmark's apparent result.
+Spatial order saved about 13 ms per GPU update of 4,194,304 particles on an
+RTX 2080 SUPER. Converting the scattered input took 110 ms on the CPU.
+The article works through the reuse estimate, tests three particle counts
+in randomized runs and compares 43 implementations across 12 algorithms.
+
+[Comparison CSV](docs/gpu_scaling/comparison.csv) · [Timing breakdown](docs/gpu_scaling/profile_summary.csv) · [Statistical tests](docs/gpu_scaling/particle_tests.csv) · [Companion report](docs/gpu_scaling_followup.md)
 
 ## Current Scope
 The repository currently tracks **55 enabled Vulkan compute experiments**.

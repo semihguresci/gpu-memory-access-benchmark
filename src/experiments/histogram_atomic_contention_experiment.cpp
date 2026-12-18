@@ -2,6 +2,7 @@
 
 #include "utils/buffer_utils.hpp"
 #include "utils/experiment_metrics.hpp"
+#include "utils/iteration_profile.hpp"
 #include "utils/vulkan_compute_utils.hpp"
 #include "vulkan_context.hpp"
 
@@ -524,19 +525,26 @@ bool run_case(VulkanContext& context, const BenchmarkRunner& runner, const Buffe
             std::cerr << "[" << kExperimentId << "] Warmup issue for variant=" << variant_name
                       << ", sample_count=" << sample_count << ", dispatch_ok=" << (dispatch_ok ? "true" : "false")
                       << ", data_ok=" << (data_ok ? "true" : "false") << "\n";
+            if (runner.profile_run() > 0) {
+                return false;
+            }
         }
     }
 
     for (int iteration = 0; iteration < runner.timed_iterations(); ++iteration) {
+        IterationProfile profile(runner.profile_run());
         const auto start = std::chrono::high_resolution_clock::now();
 
         fill_histogram_zeroes(histogram_values);
+        profile.mark_prepare();
         const double dispatch_ms = run_dispatch(context, pipeline_resources, sample_count);
+        profile.mark_dispatch();
         const bool dispatch_ok = std::isfinite(dispatch_ms);
         const bool data_ok = dispatch_ok && validate_input_values(input_values, input_reference) &&
                              validate_histogram_values(histogram_values, histogram_reference);
 
         const auto end = std::chrono::high_resolution_clock::now();
+        profile.mark_validation();
         const std::chrono::duration<double, std::milli> end_to_end_ms = end - start;
 
         const bool correctness_pass = dispatch_ok && data_ok;
@@ -547,6 +555,7 @@ bool run_case(VulkanContext& context, const BenchmarkRunner& runner, const Buffe
         append_note(notes, "gpu_time_scope=kernel_work_and_host_visibility_dependency");
         record_case_notes(notes, implementation_kind, distribution_kind, config, sample_count, group_count_x,
                           estimated_global_histogram_bytes, correctness_pass, dispatch_ok);
+        profile.append_notes(notes);
 
         if (config.verbose_progress) {
             std::cout << "[" << kExperimentId << "] timed " << (iteration + 1) << "/" << runner.timed_iterations()
@@ -652,8 +661,13 @@ run_histogram_atomic_contention_experiment(VulkanContext& context, const Benchma
         }
     }
 
-    for (const auto& distribution_descriptor : kDistributionDescriptors) {
-        for (std::size_t index = 0; index < kImplementationDescriptors.size(); ++index) {
+    auto distributions = kDistributionDescriptors;
+    if (runner.profile_reversed()) {
+        std::ranges::reverse(distributions);
+    }
+    for (const auto& distribution_descriptor : distributions) {
+        for (std::size_t order = 0; order < kImplementationDescriptors.size(); ++order) {
+            const auto index = runner.profile_reversed() ? kImplementationDescriptors.size() - 1U - order : order;
             const auto& implementation_descriptor = kImplementationDescriptors[index];
             if (!run_case(context, runner, buffers, pipeline_resources[index], implementation_descriptor.kind,
                           distribution_descriptor.kind, config, sample_count, output)) {
