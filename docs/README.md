@@ -10,8 +10,10 @@ This folder contains the planning, architecture, and research-positioning notes 
 5. [Core Experiment Plans Index](core_experiment_plans_index.md)
 6. [Advanced Investigations Roadmap](advanced_investigations_roadmap.md)
 7. [Advanced Investigation Plans Index](advanced_investigation_plans_index.md)
+8. [Twelve Vulkan compute exercises](algorithm_experiments.md)
 
 ## Results-First Documents
+- [When four times the data takes ten times as long](gpu_scaling_study.md) compares GPU time and throughput across twelve Vulkan experiments, with matched sizes and a full results appendix.
 - [research_overview.md](research_overview.md): public-facing project brief, methodology, key results, and priority extensions.
 - [experiment_06_15_concepts_blog.md](experiment_06_15_concepts_blog.md): blog-style explanation of the layout, access-pattern, locality, and saturation concepts covered by Experiments 06-15.
 - [../readme.md](../readme.md): top-level repository overview with headline findings and visuals.

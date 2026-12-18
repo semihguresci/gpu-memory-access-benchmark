@@ -90,6 +90,7 @@ function(configure_gpu_memory_layout_tests)
     FetchContent_MakeAvailable(googletest)
 
     set(unit_test_sources
+        tests/unit/algorithm_case_tests.cpp
         tests/unit/app_options_tests.cpp
         tests/unit/benchmark_runner_tests.cpp
         tests/unit/experiment_metrics_tests.cpp
@@ -102,6 +103,14 @@ function(configure_gpu_memory_layout_tests)
     )
 
     set(unit_app_sources
+        src/experiments/vector_workload.cpp
+        src/experiments/vector_addition_experiment.cpp
+        src/experiments/saxpy_experiment.cpp
+        src/experiments/matrix_multiplication_experiment.cpp
+        src/experiments/convolution_experiment.cpp
+        src/experiments/sparse_matrix_multiplication_experiment.cpp
+        src/experiments/particle_simulation_experiment.cpp
+        src/experiments/neural_network_inference_experiment.cpp
         src/benchmark_runner.cpp
         src/utils/app_options.cpp
         src/utils/json_exporter.cpp
@@ -126,6 +135,9 @@ function(configure_gpu_memory_layout_tests)
             tests/integration/vulkan_context_integration_tests.cpp
         )
         set(integration_app_sources
+            src/experiments/algorithm_runner.cpp
+            src/experiments/vector_addition_experiment.cpp
+            src/experiments/vector_workload.cpp
             src/vulkan_context.cpp
             src/utils/gpu_timestamp_timer.cpp
             src/utils/vulkan_compute_utils.cpp

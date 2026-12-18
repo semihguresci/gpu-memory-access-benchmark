@@ -11,7 +11,6 @@
 #include <cmath>
 #include <cstdint>
 #include <iostream>
-#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,7 +25,7 @@ constexpr uint32_t kWorkgroupSize = 256U;
 constexpr uint32_t kMaxBlockElements = kWorkgroupSize * 8U;
 constexpr uint32_t kMaxBlockScanItemsPerThread = 12U;
 constexpr uint32_t kMaxBlockScanElements = kWorkgroupSize * kMaxBlockScanItemsPerThread;
-constexpr uint32_t kTargetLogicalCount = kMaxBlockScanElements * kWorkgroupSize;
+constexpr uint32_t kMaxDispatchGroups = 65535U;
 constexpr uint32_t kBlockScanScratchElements = 1U;
 constexpr uint32_t kDispatchCount = 3U;
 constexpr uint32_t kSourcePatternMultiplier = 17U;
@@ -105,30 +104,18 @@ void fill_sentinel_values(uint32_t* values, uint32_t element_count) {
     std::fill_n(values, element_count, kSentinelValue);
 }
 
-uint32_t determine_logical_count(std::size_t max_buffer_bytes) {
-    if (max_buffer_bytes < (static_cast<std::size_t>(kMaxBlockElements) * sizeof(uint32_t) * 2U)) {
+uint32_t determine_logical_count(std::size_t scratch_bytes, uint32_t max_groups_x) {
+    // Keep every variant on whole blocks. Each 2048 inputs needs two data
+    // arrays and eight entries in each of the two block arrays at I = 1.
+    constexpr uint32_t kGroupsPerChunk = kMaxBlockElements / kWorkgroupSize;
+    constexpr std::size_t kChunkBytes = 2ULL * (kMaxBlockElements + kGroupsPerChunk) * sizeof(uint32_t);
+    constexpr std::size_t kScratchBytes = kBlockScanScratchElements * sizeof(uint32_t);
+    if (scratch_bytes < kScratchBytes) {
         return 0U;
     }
-
-    const uint64_t raw_main_buffer_limit = static_cast<uint64_t>(max_buffer_bytes) / (sizeof(uint32_t) * 2U);
-    uint64_t capped_elements = std::min<uint64_t>(raw_main_buffer_limit, static_cast<uint64_t>(kTargetLogicalCount));
-    capped_elements -= (capped_elements % kMaxBlockElements);
-
-    while (capped_elements >= kMaxBlockElements) {
-        const auto candidate_logical_count = static_cast<uint32_t>(capped_elements);
-        const uint32_t candidate_max_block_count = (candidate_logical_count + kWorkgroupSize - 1U) / kWorkgroupSize;
-        const uint64_t total_required_bytes =
-            (static_cast<uint64_t>(candidate_logical_count) * sizeof(uint32_t) * 2U) +
-            (static_cast<uint64_t>(candidate_max_block_count) * sizeof(uint32_t) * 2U) +
-            (static_cast<uint64_t>(kBlockScanScratchElements) * sizeof(uint32_t));
-        if (candidate_max_block_count <= kMaxBlockScanElements &&
-            total_required_bytes <= static_cast<uint64_t>(max_buffer_bytes)) {
-            return candidate_logical_count;
-        }
-        capped_elements -= kMaxBlockElements;
-    }
-
-    return 0U;
+    const std::size_t budget_chunks = (scratch_bytes - kScratchBytes) / kChunkBytes;
+    const std::size_t dispatch_chunks = std::min(max_groups_x, kMaxDispatchGroups) / kGroupsPerChunk;
+    return static_cast<uint32_t>(std::min(budget_chunks, dispatch_chunks)) * kMaxBlockElements;
 }
 
 uint32_t compute_block_elements(uint32_t items_per_thread) {
@@ -148,7 +135,7 @@ uint32_t compute_max_block_count(uint32_t logical_count) {
 }
 
 uint32_t compute_block_scan_items_per_thread(uint32_t block_count) {
-    return compute_block_count(block_count, kWorkgroupSize);
+    return std::min(kMaxBlockScanItemsPerThread, compute_block_count(block_count, kWorkgroupSize));
 }
 
 VkDeviceSize compute_buffer_bytes(uint32_t element_count) {
@@ -638,6 +625,8 @@ void append_case_notes(std::string& notes, uint32_t items_per_thread, uint32_t l
     append_note(notes, "block_count=" + std::to_string(block_count));
     append_note(notes, "block_scan_items_per_thread=" + std::to_string(block_scan_items_per_thread));
     append_note(notes, "block_scan_capacity=" + std::to_string(kMaxBlockScanElements));
+    append_note(notes, "block_scan_chunks=" + std::to_string(compute_block_count(block_count, kMaxBlockScanElements)));
+    append_note(notes, "shared_bytes_per_workgroup=" + std::to_string(2ULL * kMaxBlockScanElements * sizeof(uint32_t)));
     append_note(notes, "logical_elements=" + std::to_string(logical_count));
     append_note(notes, "dispatch_count=" + std::to_string(kDispatchCount));
     append_note(notes, "throughput_scope=logical_scan_results");
@@ -660,17 +649,11 @@ void append_case_notes(std::string& notes, uint32_t items_per_thread, uint32_t l
 bool run_variant(VulkanContext& context, const BenchmarkRunner& runner, const BufferResources& buffers,
                  const ScanPipelineResources& scan_resources, const ApplyPipelineResources& apply_resources,
                  uint32_t items_per_thread, uint32_t logical_count, uint32_t max_block_count,
-                 PrefixSumScanExperimentOutput& output, bool verbose_progress) {
+                 PrefixSumScanExperimentOutput& output, const PrefixSumScanExperimentConfig& config) {
+    const bool verbose_progress = config.verbose_progress;
     const uint32_t block_elements = compute_block_elements(items_per_thread);
     const uint32_t block_count = compute_block_count(logical_count, block_elements);
     const uint32_t block_scan_items_per_thread = compute_block_scan_items_per_thread(block_count);
-    if (block_scan_items_per_thread > kMaxBlockScanItemsPerThread) {
-        std::cerr << "[" << kExperimentId
-                  << "] Block scan capacity exceeded for variant=" << make_variant_name(items_per_thread)
-                  << ", block_count=" << block_count << ", required_items_per_thread=" << block_scan_items_per_thread
-                  << ", supported_block_scan_capacity=" << kMaxBlockScanElements << "\n";
-        return false;
-    }
     const uint32_t block_scan_elements = compute_block_elements(block_scan_items_per_thread);
 
     const auto* input_values = static_cast<const uint32_t*>(buffers.input_mapped_ptr);
@@ -746,7 +729,7 @@ bool run_variant(VulkanContext& context, const BenchmarkRunner& runner, const Bu
             VulkanComputeUtils::record_compute_write_to_host_read_barrier(command_buffer);
         });
 
-        const bool dispatch_ok = std::isfinite(dispatch_ms);
+        const bool dispatch_ok = std::isfinite(dispatch_ms) && dispatch_ms > 0.0;
         const bool data_ok = dispatch_ok && validate_values(output_values, reference_scan) &&
                              validate_values(block_prefix_values, reference_block_prefix) &&
                              validate_values(block_totals_values, reference_block_totals);
@@ -760,6 +743,7 @@ bool run_variant(VulkanContext& context, const BenchmarkRunner& runner, const Bu
                       << ", logical_elements=" << logical_count << ", block_elements=" << block_elements
                       << ", dispatch_ok=" << (dispatch_ok ? "true" : "false")
                       << ", data_ok=" << (data_ok ? "true" : "false") << "\n";
+            return false;
         }
     }
 
@@ -800,7 +784,7 @@ bool run_variant(VulkanContext& context, const BenchmarkRunner& runner, const Bu
         const auto end = std::chrono::high_resolution_clock::now();
         const std::chrono::duration<double, std::milli> end_to_end_ms = end - start;
 
-        const bool dispatch_ok = std::isfinite(dispatch_ms);
+        const bool dispatch_ok = std::isfinite(dispatch_ms) && dispatch_ms > 0.0;
         const bool data_ok = dispatch_ok && validate_values(output_values, reference_scan) &&
                              validate_values(block_prefix_values, reference_block_prefix) &&
                              validate_values(block_totals_values, reference_block_totals);
@@ -810,6 +794,10 @@ bool run_variant(VulkanContext& context, const BenchmarkRunner& runner, const Bu
 
         std::string notes;
         append_note(notes, "gpu_time_scope=kernel_work_and_host_visibility_dependency");
+        append_note(notes, "scratch_size_bytes=" + std::to_string(config.max_buffer_bytes));
+        append_note(notes, "live_payload_bytes=" + std::to_string((2ULL * buffers.input_buffer.size) +
+                                                                  (2ULL * buffers.block_totals_buffer.size) +
+                                                                  buffers.block_scan_scratch_buffer.size));
         append_case_notes(notes, items_per_thread, logical_count, block_elements, block_count,
                           block_scan_items_per_thread, max_block_count, correctness_pass, dispatch_ok);
 
@@ -872,7 +860,10 @@ PrefixSumScanExperimentOutput run_prefix_sum_scan_experiment(VulkanContext& cont
         return output;
     }
 
-    const uint32_t logical_count = determine_logical_count(config.max_buffer_bytes);
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(context.physical_device(), &properties);
+    const uint32_t logical_count =
+        determine_logical_count(config.max_buffer_bytes, properties.limits.maxComputeWorkGroupCount[0]);
     if (logical_count == 0U) {
         std::cerr << "Scratch buffer too small for prefix sum scan experiment.\n";
         output.all_points_correct = false;
@@ -936,8 +927,9 @@ PrefixSumScanExperimentOutput run_prefix_sum_scan_experiment(VulkanContext& cont
 
     for (const uint32_t items_per_thread : kItemsPerThreadValues) {
         if (!run_variant(context, runner, buffers, scan_resources, apply_resources, items_per_thread, logical_count,
-                         max_block_count, output, config.verbose_progress)) {
+                         max_block_count, output, config)) {
             output.all_points_correct = false;
+            break;
         }
     }
 

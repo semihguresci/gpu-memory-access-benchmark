@@ -50,6 +50,8 @@ add_executable(gpu_memory_layout_experiments
     "${EXPERIMENT_REGISTRY_SOURCE}"
     ${EXPERIMENT_SOURCE_FILES}
     ${EXPERIMENT_ADAPTER_SOURCE_FILES}
+    src/experiments/algorithm_runner.cpp
+    src/experiments/vector_workload.cpp
     src/utils/app_options.cpp
     src/utils/json_exporter.cpp
     src/utils/vulkan_compute_utils.cpp

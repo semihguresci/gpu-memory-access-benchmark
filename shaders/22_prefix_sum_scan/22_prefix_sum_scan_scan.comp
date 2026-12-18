@@ -31,14 +31,8 @@ const uint kMaxScanElements = 3072U;
 shared uint scan_ping[kMaxScanElements];
 shared uint scan_pong[kMaxScanElements];
 
-void main() {
+bool scan_chunk(uint base_element, uint block_size) {
     const uint local_index = gl_LocalInvocationID.x;
-    const uint block_index = gl_WorkGroupID.x;
-    // Each workgroup owns one contiguous block of the global array.
-    // A later pass will stitch these block-local scans together.
-    const uint base_element = block_index * push_constants.block_elements;
-    const uint remaining = push_constants.element_count - base_element;
-    const uint block_size = min(push_constants.block_elements, remaining);
     const uint stride = gl_WorkGroupSize.x;
 
     // Load one block into shared memory in a striped pattern so a 256-lane
@@ -82,17 +76,35 @@ void main() {
         read_ping = !read_ping;
     }
 
-    // Write the inclusive scan back to global memory. The last active element
-    // in the block is also the block total, which becomes input to the next
-    // level of the hierarchical scan on the CPU/GPU orchestration side.
-    for (uint item = 0U; item < push_constants.items_per_thread; ++item) {
-        const uint shared_index = local_index + (item * stride);
-        if (shared_index < block_size) {
-            const uint result = read_ping ? scan_ping[shared_index] : scan_pong[shared_index];
-            output_buffer.values[base_element + shared_index] = result;
-            if (shared_index == (block_size - 1U)) {
-                block_totals_buffer.values[block_index] = result;
+    return read_ping;
+}
+
+void main() {
+    const uint block_index = gl_WorkGroupID.x;
+    const uint chunk_size = push_constants.block_elements;
+    const uint first = block_index * chunk_size;
+    // The main pass assigns one chunk per workgroup. The totals pass uses
+    // a single group, carrying its running sum across as many chunks as needed.
+    const uint end = push_constants.block_count == 1U
+        ? push_constants.element_count
+        : min(first + chunk_size, push_constants.element_count);
+    uint carry = 0U;
+    for (uint base = first; base < end; base += chunk_size) {
+        const uint count = min(chunk_size, end - base);
+        const bool read_ping = scan_chunk(base, count);
+        for (uint i = gl_LocalInvocationID.x; i < count; i += gl_WorkGroupSize.x) {
+            const uint value = carry + (read_ping ? scan_ping[i] : scan_pong[i]);
+            output_buffer.values[base + i] = value;
+            if (base + i == end - 1U) {
+                block_totals_buffer.values[block_index] = value;
             }
+        }
+
+        // All lanes read the same final prefix before any lane reuses the
+        // shared arrays. Only the last chunk publishes a total to storage.
+        if (base + count < end) {
+            carry += read_ping ? scan_ping[count - 1U] : scan_pong[count - 1U];
+            barrier();
         }
     }
 }

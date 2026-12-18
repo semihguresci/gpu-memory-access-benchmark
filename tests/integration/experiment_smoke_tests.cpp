@@ -54,7 +54,8 @@ constexpr std::array<SmokeCase, 26> kSmokeCases{{
     {.experiment_id = "17_tile_size_sweep", .size_arg = "4M"},
     {.experiment_id = "18_register_pressure_proxy", .size_arg = "4M"},
     {.experiment_id = "20_barrier_synchronization_cost", .size_arg = "4M"},
-    {.experiment_id = "22_prefix_sum_scan", .size_arg = "4M"},
+    // At one item per lane the block scan spans two full chunks and an eight-word tail.
+    {.experiment_id = "22_prefix_sum_scan", .size_arg = "12648516"},
     {.experiment_id = "24_stream_compaction", .size_arg = "32M"},
     {.experiment_id = "27_cache_thrashing_random_vs_sequential", .size_arg = "64M"},
     {.experiment_id = "28_device_local_vs_host_visible_heap_placement", .size_arg = "4M"},
@@ -189,6 +190,12 @@ void expect_scan_export_contract(const nlohmann::json& row, const std::string& n
     ASSERT_GT(*blocks, 0U);
     ASSERT_GT(*block_elements, 0U);
     const uint64_t elements = row.at("problem_size").get<uint64_t>();
+    EXPECT_EQ(elements, 1574912U);
+    EXPECT_EQ(integer_note_value(notes, "scratch_size_bytes"), 12648516U);
+    EXPECT_EQ(integer_note_value(notes, "live_payload_bytes"), 12648516U);
+    EXPECT_EQ(integer_note_value(notes, "shared_bytes_per_workgroup"), 24576U);
+    EXPECT_EQ(integer_note_value(notes, "block_scan_capacity"), 3072U);
+    EXPECT_EQ(integer_note_value(notes, "block_scan_chunks"), (*blocks + 3071U) / 3072U);
     EXPECT_EQ(*blocks, (elements + *block_elements - 1U) / *block_elements);
     // Four full element passes, three block-array operations, one scratch
     // write, and 256 per-invocation carry requests per nonfirst workgroup.
@@ -524,7 +531,7 @@ TEST(ExperimentSmokeTests, NativeDefaultsCompleteAllExperimentsWithOneSample) {
     const auto& metadata = payload.at("metadata");
     const auto& budgets = metadata.at("scratch_bytes_by_experiment");
     ASSERT_TRUE(budgets.is_object());
-    EXPECT_EQ(budgets.size(), 48U);
+    EXPECT_EQ(budgets.size(), 55U);
     EXPECT_EQ(budgets.at("01_dispatch_basics").get<uint64_t>(), kFourMiB);
     EXPECT_EQ(budgets.at("34_radix_sort_gpu").get<uint64_t>(), 8U * 1024U * 1024U);
     EXPECT_EQ(budgets.at("47_block_reorder_factorial").get<uint64_t>(), 128U * 1024U * 1024U);

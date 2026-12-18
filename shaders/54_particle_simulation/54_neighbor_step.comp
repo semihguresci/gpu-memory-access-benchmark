@@ -1,0 +1,51 @@
+#version 450
+
+// Input state consists of two vec2 arrays, positions followed by velocities.
+// The grid holds cell offsets followed by a logical-to-physical particle map.
+// Every placement visits the same candidates in the same logical order.
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer ParticleState {
+    vec2 values[];
+} state;
+layout(set = 0, binding = 1, std430) readonly buffer SpatialIndex {
+    uint words[];
+} grid;
+layout(set = 0, binding = 3, std430) writeonly buffer NextState {
+    vec4 values[];
+} result;
+layout(push_constant) uniform Shape {
+    uint side;
+    uint count;
+} shape;
+
+void main() {
+    const uint id = gl_GlobalInvocationID.x;
+    const uint map_base = shape.side * shape.side + 1u;
+    const uint slot = grid.words[map_base + id];
+    const vec2 position = state.values[slot];
+    vec2 velocity = state.values[shape.count + slot];
+    const ivec2 cell = ivec2(position);
+    const ivec2 lower = max(cell - 1, ivec2(0));
+    const ivec2 upper = min(cell + 2, ivec2(shape.side));
+    vec2 impulse = vec2(0.0);
+    for (int y = lower.y; y < upper.y; ++y) {
+        for (int x = lower.x; x < upper.x; ++x) {
+            const uint index = uint(y) * shape.side + uint(x);
+            const uint begin = grid.words[index];
+            const uint end = grid.words[index + 1u];
+            for (uint other = begin; other < end; ++other) {
+                if (other == id) {
+                    continue;
+                }
+                const uint neighbor = grid.words[map_base + other];
+                const vec2 delta = position - state.values[neighbor];
+                const float squared = dot(delta, delta);
+                if (squared < 1.0) {
+                    impulse += delta * (1.0 - squared);
+                }
+            }
+        }
+    }
+    velocity += impulse * (1.0 / 16.0);
+    result.values[id] = vec4(position + velocity, velocity);
+}

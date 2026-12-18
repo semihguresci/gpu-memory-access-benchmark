@@ -3,6 +3,8 @@
 This index points to detailed lecture-note style plans for post-25 advanced investigations.
 Canonical plan files now live next to their experiment reports under `experiments/<id>/plan.md`.
 
+The [algorithm sequence](algorithm_experiments.md) combines experiments 49–55 with the transpose, reduction, scan, histogram and radix sort studies.
+
 ## Recommended Execution Phases
 1. Phase A: core primitives (radix sort, subgroup ops, occupancy modeling).
 2. Phase B: rendering data systems (tiled assignment, culling pipelines, GPU-driven blocks).

@@ -285,9 +285,86 @@ def current_artifacts(
     return current, omitted_count, reason
 
 
+def render_algorithm_report(config: ExperimentWorkflowConfig, payload: dict, digest: str) -> str:
+    from analyze_algorithm_track import summarize
+
+    cases = summarize(payload, config.id)
+    maximum = max(case["problem_size"] for case in cases)
+    focus = [case for case in cases if case["problem_size"] == maximum]
+    metadata = payload["metadata"]
+    number = config.id[:2]
+    notes = _row_notes(focus[0])
+    size = f"{maximum:,}"
+    if number == "51":
+        size = f"{notes['m']} × {notes['n']} outputs with K = {notes['k']}"
+    elif number == "52":
+        size = f"{notes['width']} × {notes['height']} pixels"
+    else:
+        size += " " + {"49": "sums", "50": "outputs", "53": "output elements",
+                        "54": "particles", "55": "samples"}[number]
+    count = len(payload["rows"])
+    lines = [
+        f"# {config.display_name} results", "",
+        f"**{count}/{count} timed samples passed** across {len(cases)} cases. "
+        "Each warmup and timed sample included a full bitwise check against the CPU reference.", "",
+        f"- {metadata['gpu_name']} · Vulkan {metadata['vulkan_api_version']} · driver {metadata['driver_version']}",
+        f"- {metadata['exported_at_utc']} · {metadata['warmup_iterations']} warmups and "
+        f"{metadata['timed_iterations']} timed samples per case · validation layers "
+        f"{'on' if metadata['validation_enabled'] else 'off'}",
+        f"- {int(notes['scratch_size_bytes']):,} bytes of total scratch · "
+        f"measurement revision `{metadata['measurement_revision']}`",
+        "", f"## Largest workload · {size}", "",
+        "| Variant | Baseline | Passes | Median µs | p95 µs | Speedup | Useful GFLOP/s | Estimated GB/s |",
+        "|---|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for case in focus:
+        lines.append(f"| `{case['variant']}` | `{case['baseline']}` | {case['dispatch_count']} | "
+                     f"{case['median_gpu_ms'] * 1000:.3f} | {case['p95_gpu_ms'] * 1000:.3f} | "
+                     f"{case['speedup']:.3f}× | {case['useful_gflops']:.2f} | {case['estimated_request_gbps']:.2f} |")
+    times = {case["variant"]: case["median_gpu_ms"] for case in focus}
+    lines.extend(["", "## Reading the comparison", ""])
+    if number == "50":
+        lines.append(f"At fixed scalar mapping, 16 updates took {times['scalar_r16'] / times['scalar_r1']:.3f}× "
+                     "the time of one update. Only one update computes ordinary SAXPY. "
+                     "The recurrence changes arithmetic and dependency depth together.")
+    elif number == "55":
+        lines.append(f"With ReLU fused, the FP32/packed FP16 time ratio was "
+                     f"{times['fp32_fused'] / times['fp16_fused']:.3f}×. The table compares fusion within each "
+                     "weight format. Exactly representable synthetic weights keep arithmetic in FP32 and "
+                     "leave trained-model accuracy untested.")
+    else:
+        baseline, candidate, limitation = {
+            "49": ("scalar", "vec4", "Vector width also changes the number of active invocations. "
+                   "The timing cannot identify the machine instruction width."),
+            "51": ("direct", "tile_both", "Staging both operands adds barriers and shared accesses. "
+                   "The two single-operand cases show the incremental effects at this shape."),
+            "52": ("tile_interior", "tile_halo", "Both staged paths synchronize once per group. "
+                   "Padding the input tile also changes edge handling and shared storage."),
+            "53": ("scattered_rows", "local_rows", "All layouts compute the same dot products. "
+                   "The cost of remapping the dense rows and CSR indices is excluded."),
+            "54": ("scattered_particles", "spatial_order", "This covers a single step from a fixed snapshot. "
+                   "Building the grid and reordering the particles are outside the timing."),
+        }[number]
+        lines.append(f"The median time ratio for `{baseline}` over `{candidate}` was "
+                     f"{times[baseline] / times[candidate]:.3f}×. {limitation}")
+    lines.extend(["", "Speedup divides baseline time by variant time. GPU timestamps include dispatch dependencies "
+                  "and exclude transfers and CPU validation. GB/s counts estimated storage-buffer requests. "
+                  "Cache reuse can raise this rate above physical memory bandwidth. Small differences on one "
+                  "device need repeat runs.", "", "## Evidence", "",
+                  "- [Experiment plan](plan.md) · [Ceiling model](../../docs/algorithm_experiments.md)",
+                  f"- {_link(config.output_path, config.experiment_root)} · SHA-256 `{digest}`"])
+    artifacts, _, status = current_artifacts(config.experiment_root, config.output_path, config.id, raw_sha256=digest)
+    lines.extend(f"- {_link(path, config.experiment_root)}" for path in artifacts)
+    if not artifacts:
+        lines.append(f"- {_cell(status)}")
+    return "\n".join([*lines, ""])
+
+
 def render_report(config: ExperimentWorkflowConfig) -> str:
     raw_bytes = config.output_path.read_bytes()
     payload = json.loads(raw_bytes.decode("utf-8"), parse_constant=_reject_nonfinite)
+    if getattr(config, "category", None) == "algorithms":
+        return render_algorithm_report(config, payload, hashlib.sha256(raw_bytes).hexdigest())
     validate_export(payload, config.id)
     rows = payload["rows"]
     metadata = payload["metadata"]

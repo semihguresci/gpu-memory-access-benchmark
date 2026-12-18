@@ -7,11 +7,24 @@ This repository is a Vulkan compute benchmarking project focused on one question
 
 The project is positioned as results-backed engineering work. It studies layout, coalescing, locality, bandwidth saturation, and shared-memory staging with reproducible Vulkan compute experiments and artifact-driven reports.
 
+## When four times the data takes ten times as long
+
+[Read the study](docs/gpu_scaling_study.md) · [PDF](output/pdf/gpu-scaling-study.pdf) · [Download offline HTML](https://github.com/semihguresci/gpu-memory-access-benchmark/raw/refs/heads/main/output/html/gpu-scaling-study.html) · [Comparison CSV](docs/gpu_scaling/comparison.csv)
+
+Across 12 algorithms on an RTX 2080 SUPER, 36 of 43 variants kept throughput
+within 5% as datasets grew. Quadrupling the particle count exposed a larger
+difference. Scattered particles lost 59.6% of their throughput, while spatially
+ordered particles lost 1.2%. The article compares both sizes on the same
+build and explains how run history can change a benchmark's apparent result.
+
 ## Current Scope
-The repository currently tracks `48` enabled Vulkan compute experiments:
+The repository currently tracks **55 enabled Vulkan compute experiments**.
+
+- [Twelve algorithm exercises](docs/algorithm_experiments.md) follow a sequence from vector addition to neural network inference. Each exercise pairs a baseline with controlled changes, a performance model and measured results.
 - Experiments `01-25`: core benchmark foundations, layout studies, access patterns, on-chip memory, execution-model probes, and parallel primitives.
 - Experiments `26-33`: priority memory-system extensions, including warp alignment, cache thrashing, heap placement, bank conflicts, subgroup variants, and 2D locality.
 - Experiments `34-48`: advanced rendering and systems investigations, including radix sort, BVH layout, culling, tiled light assignment, persistent queues, subgroup operations, async overlap, ray-friendly layouts, GPU-driven pipeline blocks, cross-GPU reproducibility, dependent-load latency, access-pattern factorials, and buffer-versus-image representations.
+- Experiments `49-55` add vector addition, SAXPY, matrix multiplication, convolution, sparse matrix multiplication, particle simulation and neural network inference. The sequence also uses 33, 21, 22, 23 and 34.
 
 Canonical experiment metadata lives in [`config/experiment_manifest.json`](./config/experiment_manifest.json). Each experiment owns its local notes and artifacts under `experiments/<id>/`, including `README.md`, `plan.md`, `results.md`, generated `results/` charts/tables, and archived `runs/` when data has been collected.
 
@@ -46,7 +59,7 @@ python scripts/generate_experiment_artifacts.py --experiment 06_aos_vs_soa
 python scripts/refresh_experiment_reports.py --experiment 06_aos_vs_soa
 ```
 
-Artifact generation can also use existing run archives. Experiments 46–48 rebuild
+Artifact generation can also use existing run archives. Experiments 46–55 rebuild
 both tables and charts when the current `benchmark_results.json` is absent.
 
 Useful flags:
@@ -62,9 +75,17 @@ The native executable uses 4 MiB per experiment when you omit `--size`, with 8 M
 
 ## Results Snapshot
 
-The December 2026 refresh covers 21 experiments under measurement revision
-`2026-12-12-benchmark-integrity`. The other 27 retain their November measurements.
-Across all 48 experiments, **6,135 of 6,135 timed rows passed correctness checks**.
+The [algorithm measurements](docs/algorithm_experiments.md#measured-examples)
+cover 12 exercises. All **2,960 timed samples** across 148 cases passed
+on an RTX 2080 SUPER. The [larger datasets](docs/algorithm_experiments.md#dataset-sizes)
+raise the maximum item count by roughly 2× to 16×. Spatial ordering sped up
+one particle step by 2.55× at 262,144 particles and 6.23× at 1,048,576,
+excluding grid construction and reordering. At 4096 × 4096, direct
+convolution took 414.43 µs and the full-halo variant took 661.81 µs.
+
+The 12 December 2026 refresh covered 21 experiments under measurement revision
+`2026-12-12-benchmark-integrity`. At that time the other 27 used their November measurements.
+Across the original 48 experiments, **6,135 of 6,135 timed rows passed correctness checks** in that snapshot.
 The local audit verified **192 derived tables and 189 charts** against
 their recorded source and tool hashes.
 
@@ -90,12 +111,21 @@ different workload or metric definitions are kept separate.
 | GPU | Desktop: `NVIDIA GeForce RTX 2080 SUPER` (`Vulkan 1.4.341`, NVIDIA driver `610.88`) |
 | Mobile track | `Adreno` validation is planned as a cross-GPU extension, not yet part of the measured baseline |
 | Measurement | GPU timestamp queries, median GPU time as the primary metric, `p95` for stability |
-| Current refresh | Five timed iterations and two warmups. Total scratch is `32 MiB`, with `64 MiB` for 35 and `128 MiB` for 34, 47 and 48 |
+| 18 December algorithm run | 20 timed iterations and 3 warmups per case, with 64, 128 or 256 MiB of total scratch per experiment |
+| 12 December snapshot | Five timed iterations and two warmups. Total scratch was `32 MiB`, with `64 MiB` for 35 and `128 MiB` for 34, 47 and 48 |
 | Outputs | Raw JSON exports, CSV summaries, PNG charts, and per-experiment `results.md` reports |
 
 ## Validation
+On 18 December 2026 the Release build passed **81 CTest cases** (63 unit
+and 18 integration) and **101 Python tests**. The native smoke run covered
+all 55 experiments. Separate Vulkan synchronization validation passed all
+148 cases at the larger budgets and 20 additional scan checks covering
+full chunks, short tails and the dispatch cap. The analysis audit checked
+23 per-experiment tables, 25 charts and every median, p95 and speedup
+in the locally generated `results/tables/algorithm_track.csv` against the exports.
+
 On 12 December 2026 the Release build passed **72 CTest cases** (55 unit and
-17 integration) and **90 Python tests**. GPU integration covers all 48 native
+17 integration) and **90 Python tests**. That GPU integration run covered all 48 native
 defaults, a separate 26-experiment matrix and deliberate validation failures.
 The synchronization-validation run passed all 942 measured rows on the device above.
 
@@ -121,6 +151,7 @@ traffic accounting, and archive-only artifact checks.
 | Core | `01-25` | Benchmark foundations, memory layout, access patterns, cache behavior, shared memory, synchronization, and parallel primitives |
 | Extension | `26-33` | Warp alignment, cache thrashing, heap placement, bank conflicts, subgroup primitive variants, and 2D locality |
 | Advanced | `34-48` | Sorting, rendering data structures, culling, tiled assignment, persistent queues, async overlap, GPU-driven blocks, dependent-load latency, access-pattern factorials, buffer-versus-image representations, and cross-GPU comparison |
+| [Algorithms](docs/algorithm_experiments.md) | `49-55` | Vector operations, dense and sparse products, convolution, particle neighbors and mixed-precision inference |
 
 Representative enabled studies:
 

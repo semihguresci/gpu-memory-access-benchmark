@@ -1,0 +1,4 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define STAGED_SIDE 18
+#include "52_convolution.glsl"

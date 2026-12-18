@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Preserve PDF byte offsets even when the file uses ASCII-encoded streams.
+*.pdf binary

@@ -1,0 +1,34 @@
+#version 450
+
+// All placements use the same dot product. The host permutes the RHS rows
+// and rewrites CSR column indices once before the timed dispatch.
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer SparseMatrix {
+    uint words[];
+} csr;
+layout(set = 0, binding = 1, std430) readonly buffer DenseMatrix {
+    float values[];
+} rhs;
+layout(set = 0, binding = 3, std430) writeonly buffer Product {
+    float values[];
+} product;
+layout(push_constant) uniform Shape {
+    uint rows;
+    uint columns;
+} shape;
+
+void main() {
+    const uint id = gl_GlobalInvocationID.x;
+    const uint row = id / shape.columns;
+    const uint feature = id % shape.columns;
+    const uint begin = csr.words[row];
+    const uint end = csr.words[row + 1u];
+    float sum = 0.0;
+    for (uint entry = begin; entry < end; ++entry) {
+        const uint pair_offset = shape.rows + 1u + 2u * entry;
+        const uint column = csr.words[pair_offset];
+        const float weight = uintBitsToFloat(csr.words[pair_offset + 1u]);
+        sum += weight * rhs.values[column * shape.columns + feature];
+    }
+    product.values[id] = sum;
+}

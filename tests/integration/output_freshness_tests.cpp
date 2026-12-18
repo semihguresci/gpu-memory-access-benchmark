@@ -1,9 +1,11 @@
 #include "benchmark_runner.hpp"
+#include "experiments/algorithm_runner.hpp"
 #include "experiments/block_reorder_factorial_experiment.hpp"
 #include "experiments/buffer_vs_image_representation_experiment.hpp"
 #include "experiments/dependent_load_latency_experiment.hpp"
 #include "experiments/device_local_vs_host_visible_heap_placement_experiment.hpp"
 #include "experiments/occupancy_modeling_experiment.hpp"
+#include "experiments/vector_addition_experiment.hpp"
 #include "utils/vulkan_compute_utils.hpp"
 #include "vulkan_context.hpp"
 
@@ -56,6 +58,29 @@ class OutputFreshnessTests : public ::testing::Test {
     VulkanContext context;
     VkPhysicalDeviceProperties properties{};
 };
+
+TEST_F(OutputFreshnessTests, AlgorithmRejectsSkippedDispatchOrReadbackAfterSuccessfulWarmup) {
+    const BenchmarkRunner runner({.warmup_iterations = 1, .timed_iterations = 1});
+    // Two uploads, then preparation, dispatch and readback for each iteration.
+    for (const auto skipped : {7U, 8U}) {
+        SCOPED_TRACE(skipped);
+        std::size_t submissions = 0;
+        context.intercept_measurement = [&]() -> std::optional<double> {
+            if (++submissions == skipped) {
+                return 0.1;
+            }
+            return std::nullopt;
+        };
+        ExperimentRunOutput output;
+        EXPECT_FALSE(Algorithm::run(context, runner, {.id = "49_vector_addition", .scratch_size_bytes = 65536,
+                                                      .verbose_progress = false},
+                                    Algorithm::vector_addition, output));
+        context.intercept_measurement = {};
+        EXPECT_EQ(submissions, 8U);
+        EXPECT_NE(output.error_message.find("mismatched word"), std::string::npos);
+        EXPECT_TRUE(output.rows.empty());
+    }
+}
 
 TEST_F(OutputFreshnessTests, RejectsNoopVariantAfterCorrectVariantPopulatesOutput) {
     std::string error;
